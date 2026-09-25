@@ -31,19 +31,19 @@ require (
 	github.com/mholt/archives v0.1.5
 	github.com/pkg/sftp v1.13.6
 	github.com/tetratelabs/wazero v1.12.0
-	github.com/unxed/archives v0.0.0-20260917192539-4ad5487d1940
+	github.com/unxed/archives v0.1.2
 	github.com/unxed/colorer4go v0.1.23
 	github.com/unxed/ffibridge v0.1.5
 	github.com/unxed/go2xp v0.0.0-20260918000857-00a22a520369
 	github.com/unxed/id3-go v0.1.2
-	github.com/unxed/libwinescape v0.1.5
+	github.com/unxed/libwinescape v0.2.1
 	github.com/unxed/localecp v0.1.6
-	github.com/unxed/sevenzip v0.0.0-20260917192431-7f00f7c8d17b
-	github.com/unxed/tar v0.1.132
+	github.com/unxed/sevenzip v0.1.6
+	github.com/unxed/tar v0.1.134
 	github.com/unxed/vtinput v0.1.8
-	github.com/unxed/vtui v0.1.356
-	github.com/unxed/zip v0.1.139
-	github.com/unxed/zipper v0.1.168
+	github.com/unxed/vtui v0.1.360
+	github.com/unxed/zip v0.1.142
+	github.com/unxed/zipper v0.1.173
 	github.com/vmihailenco/msgpack/v5 v5.4.1
 	github.com/woozymasta/png v1.2.0
 	github.com/yuin/gopher-lua v1.1.1
@@ -144,7 +144,7 @@ require (
 	github.com/ncruces/julianday v1.0.0 // indirect
 	github.com/neurlang/wayland v0.4.4 // indirect
 	github.com/neurlang/winc v0.1.2 // indirect
-	github.com/nwaples/rardecode/v2 v2.2.3 // indirect
+	github.com/nwaples/rardecode/v2 v2.4.1
 	github.com/pierrec/lz4/v4 v4.1.27 // indirect
 	github.com/quic-go/quic-go v0.59.1 // indirect
 	github.com/rivo/uniseg v0.2.0
@@ -159,7 +159,7 @@ require (
 	github.com/unxed/par2 v0.1.3 // indirect
 	github.com/unxed/winkeys v0.1.1
 	github.com/unxed/xkb-go v0.1.8 // indirect
-	github.com/unxed/xz v0.1.44 // indirect
+	github.com/unxed/xz v0.1.46 // indirect
 	github.com/unxed/zipcharset v0.1.5 // indirect
 	github.com/unxed/zlib4go v0.1.16 // indirect
 	github.com/vishvananda/netlink v1.3.1 // indirect
@@ -182,8 +182,8 @@ require (
 	software.sslmate.com/src/go-pkcs12 v0.7.2 // indirect
 )
 
-replace github.com/ebitengine/purego => github.com/unxed/pureffi v0.1.19
+replace github.com/ebitengine/purego => github.com/unxed/pureffi v0.1.20
 
 replace github.com/ebitengine/hideconsole => ./internal/hideconsole
 
-replace github.com/go-webgpu/goffi => github.com/unxed/goffi v0.1.8
+replace github.com/go-webgpu/goffi => github.com/unxed/goffi v0.1.11

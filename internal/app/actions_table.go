@@ -103,6 +103,59 @@ func init() {
 		}
 	}
 
+	for _, spec := range panel.GroupModes {
+		registerAction(action.Action{Name: "Panel.GroupBy" + spec.ID,
+			Area:        "Shell",
+			Label:       "Group by: " + spec.Label,
+			LabelKey:    "Action.Panel.GroupBy" + spec.ID,
+			Description: "Choose the grouping field independently of sorting",
+			DescKey:     "Group.Choose.Desc",
+			Handler: withPF(func(pf *panel.PanelsFrame) {
+				if fp := pf.GetActivePanel(); fp != nil {
+					fp.SetGrouping(spec.Mode, fp.GroupReverse, fp.GroupFoldersSeparately)
+				}
+			})})
+	}
+	registerAction(action.Action{Name: "Panel.GroupMenu",
+		Area:        "Shell",
+		Label:       "Group by...",
+		LabelKey:    "Group.Menu",
+		Description: "Show panel grouping modes",
+		DescKey:     "Group.Menu.Desc",
+		Handler: withPF(func(pf *panel.PanelsFrame) {
+			if fp := pf.GetActivePanel(); fp != nil {
+				fp.ShowGroupMenu()
+			}
+		})})
+	registerAction(action.Action{Name: "Panel.GroupReverse",
+		Area:        "Shell",
+		Label:       "Reverse group order",
+		LabelKey:    "Group.Reverse",
+		Description: "Reverse the order of groups",
+		DescKey:     "Group.Reverse.Desc",
+		Handler: withPF(func(pf *panel.PanelsFrame) {
+			if fp := pf.GetActivePanel(); fp != nil {
+				fp.SetGrouping(fp.GroupBy, !fp.GroupReverse, fp.GroupFoldersSeparately)
+			}
+		})})
+	registerAction(action.Action{Name: "Panel.GroupFoldersSeparately",
+		Area:        "Shell",
+		Label:       "Group folders separately",
+		LabelKey:    "Group.SeparateFolders",
+		Description: "Toggle a separate first group for folders",
+		DescKey:     "Group.SeparateFolders.Desc",
+		Handler: withPF(func(pf *panel.PanelsFrame) {
+			if fp := pf.GetActivePanel(); fp != nil {
+				fp.SetGrouping(fp.GroupBy, fp.GroupReverse, !fp.GroupFoldersSeparately)
+			}
+		})})
+	registerAction(action.Action{Name: "Panel.GroupSettings",
+		Area:        "Shell",
+		Label:       "Group size thresholds",
+		LabelKey:    "Group.Settings",
+		Description: "Configure the size boundaries for panel groups",
+		DescKey:     "Group.Settings.Desc"})
+
 	// withMultiEditor is for the handful of actions that know about the
 	// multi-caret set and act on it themselves.
 	withMultiEditor := func(fn func(ev *editor.EditorView)) func() bool {
@@ -284,6 +337,16 @@ func init() {
 		Handler:     actionWorkspaceNew,
 	})
 	registerAction(action.Action{
+		Name:        "Workspace.Fork",
+		Area:        "Common",
+		Label:       "Fork Workspace",
+		LabelKey:    "Action.Workspace.Fork",
+		Description: "Clone the current panels into a new workspace",
+		DescKey:     "Action.Workspace.Fork.Desc",
+		DefaultKeys: []string{"CtrlF11"},
+		Handler:     actionWorkspaceNew,
+	})
+	registerAction(action.Action{
 		Name:        "Workspace.NewTerminal",
 		Area:        "Common",
 		Label:       "Terminal in New Workspace",
@@ -375,9 +438,19 @@ func init() {
 		LabelKey:    "Menu.Files.View",
 		Description: "Open file in viewer",
 		DescKey:     "Action.File.View.Desc",
-		DefaultKeys: []string{"F3"},
+		DefaultKeys: []string{"F3", "Num5"},
 		MenuPath:    "Files",
 		Handler:     withPF(func(pf *panel.PanelsFrame) { actionViewFile(pf) }),
+	})
+	registerAction(action.Action{
+		Name:        "File.ViewHex",
+		Area:        "Shell",
+		Label:       "View in Hex",
+		LabelKey:    "Action.File.ViewHex",
+		Description: "Open the selected file in the hex viewer",
+		DescKey:     "Action.File.ViewHex.Desc",
+		DefaultKeys: []string{"AltF3"},
+		Handler:     withPF(func(pf *panel.PanelsFrame) { actionViewFileHex(pf) }),
 	})
 	registerAction(action.Action{
 		Name:        "File.Edit",
@@ -397,7 +470,7 @@ func init() {
 		LabelKey:     "Action.File.New",
 		Description:  "Create and open a new file in editor",
 		DescKey:      "Action.File.New.Desc",
-		DefaultKeys:  []string{"ShiftF4:NoAltScreenApp"},
+		DefaultKeys:  []string{"ShiftF4:NoTerminalApp"},
 		DefaultAreas: []string{"Terminal"},
 		MenuPath:     "Files",
 		Handler:      withPF(func(pf *panel.PanelsFrame) { actionNewFile(pf) }),
@@ -493,7 +566,7 @@ func init() {
 		LabelKey:     "Menu.Files.MkDir",
 		Description:  "Create a new directory",
 		DescKey:      "Action.File.MakeDir.Desc",
-		DefaultKeys:  []string{"F7:NoAltScreenApp"},
+		DefaultKeys:  []string{"F7:NoTerminalApp"},
 		DefaultAreas: []string{"Terminal"},
 		MenuPath:     "Files",
 		Handler:      withPF(func(pf *panel.PanelsFrame) { actionMkDir(pf) }),
@@ -607,7 +680,7 @@ func init() {
 		LabelKey:            "Action.Panel.SelectGroup",
 		Description:         "Select files by mask",
 		DescKey:             "Action.Panel.SelectGroup.Desc",
-		DefaultKeys:         []string{"Add"},
+		DefaultKeys:         []string{"Add", "CtrlShiftVK_BB"},
 		MenuPath:            "Files",
 		MenuSeparatorBefore: true,
 		Handler: withPF(func(pf *panel.PanelsFrame) {
@@ -630,7 +703,7 @@ func init() {
 		LabelKey:    "Action.Panel.DeselectGroup",
 		Description: "Deselect files by mask",
 		DescKey:     "Action.Panel.DeselectGroup.Desc",
-		DefaultKeys: []string{"Subtract"},
+		DefaultKeys: []string{"Subtract", "CtrlShiftVK_BD"},
 		MenuPath:    "Files",
 		Handler: withPF(func(pf *panel.PanelsFrame) {
 			if fsp := pf.GetActivePanel(); fsp != nil {
@@ -643,6 +716,40 @@ func init() {
 			}
 		}),
 	})
+	// Ctrl+Gray +/- is standard Far Manager extension selection, documented in
+	// FarEng.hlf's PanelCmd/SelectFiles topics. Keep Ctrl+=/- as aliases so this
+	// operation remains available on laptops and keyboards without a numpad.
+	// OEM aliases use the stable VK spelling expected by EventToHotkeyString.
+	registerAction(action.Action{
+		Name:        "Panel.SelectCurrentExtension",
+		Area:        "Shell",
+		Label:       "Select Current Extension",
+		LabelKey:    "Action.Panel.SelectCurrentExtension",
+		Description: "Select files with the current extension, or all folders",
+		DescKey:     "Action.Panel.SelectCurrentExtension.Desc",
+		DefaultKeys: []string{"CtrlAdd", "CtrlVK_BB"},
+		MenuPath:    "Files",
+		Handler: withPF(func(pf *panel.PanelsFrame) {
+			if fsp := pf.GetActivePanel(); fsp != nil {
+				fsp.ApplyCurrentExtensionSelection(true)
+			}
+		}),
+	})
+	registerAction(action.Action{
+		Name:        "Panel.DeselectCurrentExtension",
+		Area:        "Shell",
+		Label:       "Deselect Current Extension",
+		LabelKey:    "Action.Panel.DeselectCurrentExtension",
+		Description: "Deselect files with the current extension, or all folders",
+		DescKey:     "Action.Panel.DeselectCurrentExtension.Desc",
+		DefaultKeys: []string{"CtrlSubtract", "CtrlVK_BD"},
+		MenuPath:    "Files",
+		Handler: withPF(func(pf *panel.PanelsFrame) {
+			if fsp := pf.GetActivePanel(); fsp != nil {
+				fsp.ApplyCurrentExtensionSelection(false)
+			}
+		}),
+	})
 	registerAction(action.Action{
 		Name:        "Panel.InvertSelection",
 		Area:        "Shell",
@@ -650,7 +757,7 @@ func init() {
 		LabelKey:    "Action.Panel.InvertSelection",
 		Description: "Invert file selection",
 		DescKey:     "Action.Panel.InvertSelection.Desc",
-		DefaultKeys: []string{"Multiply"},
+		DefaultKeys: []string{"Multiply", "AltVK_BB"},
 		MenuPath:    "Files",
 		Handler: withPF(func(pf *panel.PanelsFrame) {
 			if fsp := pf.GetActivePanel(); fsp != nil {
@@ -711,7 +818,7 @@ func init() {
 		LabelKey:     "Action.Panel.UserMenu",
 		Description:  "Show the user menu",
 		DescKey:      "Action.Panel.UserMenu.Desc",
-		DefaultKeys:  []string{"F2:NoAltScreenApp"},
+		DefaultKeys:  []string{"F2:NoTerminalApp"},
 		DefaultAreas: []string{"Terminal"},
 		MenuPath:     "Commands",
 		Handler:      withPF(func(pf *panel.PanelsFrame) { panel.ShowUserMenu(pf) }),
@@ -725,6 +832,38 @@ func init() {
 		DescKey:     "Action.Panel.FileAssociations.Desc",
 		MenuPath:    "Commands",
 		Handler:     withPF(func(pf *panel.PanelsFrame) { panel.ShowFileAssociations(pf) }),
+	})
+	registerAction(action.Action{
+		Name:        "Panel.Base64EncodeFile",
+		Area:        "Shell",
+		Label:       "Encode selected file as Base64",
+		LabelKey:    "Action.Panel.Base64EncodeFile",
+		Description: "Create a Base64 copy of the selected file",
+		DescKey:     "Action.Panel.Base64EncodeFile.Desc",
+		MenuPath:    "Commands",
+		Handler: withPF(func(pf *panel.PanelsFrame) {
+			if path, err := panel.TransformSelectedFileBase64(pf, true); err != nil {
+				vtui.ShowMessage(i18n.Msg("Panel.Base64.Title"), err.Error(), []string{i18n.Msg("vtui.Ok")})
+			} else {
+				vtui.ShowMessage(i18n.Msg("Panel.Base64.Title"), fmt.Sprintf(i18n.Msg("Panel.Base64.Created"), path), []string{i18n.Msg("vtui.Ok")})
+			}
+		}),
+	})
+	registerAction(action.Action{
+		Name:        "Panel.Base64DecodeFile",
+		Area:        "Shell",
+		Label:       "Decode selected Base64 file",
+		LabelKey:    "Action.Panel.Base64DecodeFile",
+		Description: "Create a decoded copy of the selected Base64 file",
+		DescKey:     "Action.Panel.Base64DecodeFile.Desc",
+		MenuPath:    "Commands",
+		Handler: withPF(func(pf *panel.PanelsFrame) {
+			if path, err := panel.TransformSelectedFileBase64(pf, false); err != nil {
+				vtui.ShowMessage(i18n.Msg("Panel.Base64.Title"), err.Error(), []string{i18n.Msg("vtui.Ok")})
+			} else {
+				vtui.ShowMessage(i18n.Msg("Panel.Base64.Title"), fmt.Sprintf(i18n.Msg("Panel.Base64.Created"), path), []string{i18n.Msg("vtui.Ok")})
+			}
+		}),
 	})
 	registerAction(action.Action{
 		Name:                "File.Find",
@@ -871,6 +1010,23 @@ func init() {
 		MenuPath:    "Commands",
 		MenuSubPath: "History",
 		Handler:     withPF(func(pf *panel.PanelsFrame) { actionImportFar2lHistory(pf) }),
+	})
+	registerAction(action.Action{
+		Name:        "History.ImportFar2lFolders",
+		Area:        "Shell",
+		Label:       "Import far2l Folder History",
+		Description: "Import folder history from far2l (.hst)",
+		MenuPath:    "Commands",
+		MenuSubPath: "History",
+		Handler:     withPF(func(pf *panel.PanelsFrame) { actionImportFar2lFolderHistory(pf) }),
+	})
+	registerAction(action.Action{
+		Name:        "Settings.ImportFar2l",
+		Area:        "Shell",
+		Label:       "Import far2l Settings",
+		Description: "Import compatible settings from far2l (.ini)",
+		MenuPath:    "Commands",
+		Handler:     withPF(func(pf *panel.PanelsFrame) { actionImportFar2lSettings(pf) }),
 	})
 	registerAction(action.Action{
 		Name:        "Panel.GoParent",
@@ -1234,6 +1390,16 @@ func init() {
 		Handler:             withPF(func(pf *panel.PanelsFrame) { actionPanelSettings(pf) }),
 	})
 	registerAction(action.Action{
+		Name:        "Settings.PanelModes",
+		Area:        "Shell",
+		Label:       "File Panel Modes",
+		LabelKey:    "Menu.PanelModes",
+		Description: "Edit the columns of the file panel modes",
+		DescKey:     "Action.Settings.PanelModes.Desc",
+		MenuPath:    "Options",
+		Handler:     withPF(func(pf *panel.PanelsFrame) { panel.ShowPanelModesMenu(pf) }),
+	})
+	registerAction(action.Action{
 		Name:        "Settings.Editor",
 		Area:        "Shell",
 		Label:       "Editor Settings",
@@ -1346,6 +1512,18 @@ func init() {
 		Handler:             withPF(func(pf *panel.PanelsFrame) { vtui.FrameManager.EmitCommand(appcmd.CmUpdateSettings, nil) }),
 	})
 	registerAction(action.Action{
+		Name:        "Settings.CheckUpdates",
+		Area:        "Shell",
+		Label:       "Check for Updates",
+		LabelKey:    "Menu.CheckUpdates",
+		Description: "Check for a new f4 release now and offer to install it",
+		DescKey:     "Action.Settings.CheckUpdates.Desc",
+		MenuPath:    "Options",
+		// The check waits for GitHub, so it must not hold the UI loop; it
+		// posts its result back through FrameManager when it completes.
+		Handler: withPF(func(pf *panel.PanelsFrame) { go CheckForUpdates(pf, true) }),
+	})
+	registerAction(action.Action{
 		Name:        "Settings.Proxy",
 		Area:        "Shell",
 		Label:       "Proxy Settings",
@@ -1396,7 +1574,7 @@ func init() {
 		LabelKey:     "Action.App.SaveSettings",
 		Description:  "Save settings and session",
 		DescKey:      "Action.App.SaveSettings.Desc",
-		DefaultKeys:  []string{"ShiftF9:NoAltScreenApp"},
+		DefaultKeys:  []string{"ShiftF9:NoTerminalApp"},
 		DefaultAreas: []string{"Terminal"},
 		MenuPath:     "Options",
 		Handler: withPF(func(pf *panel.PanelsFrame) {
@@ -1416,7 +1594,7 @@ func init() {
 			// far2l's Alt+F9: maximize the window, or restore it when it is
 			// maximized. vtui does it for every GUI backend and for a classic
 			// Windows console window, from the window's real state.
-			if vtui.FrameManager != nil && vtui.FrameManager.ToggleWindowMaximized() {
+			if toggleDirectWindowsTerminalWindow() || (vtui.FrameManager != nil && vtui.FrameManager.ToggleWindowMaximized()) {
 				return
 			}
 			// A terminal emulator's window is out of reach; the xterm resize
@@ -1494,12 +1672,15 @@ func init() {
 		Label:       "Toggle Panels",
 		Description: "Show or hide panels",
 		DescKey:     "Action.Panel.Toggle.Desc",
-		// NoAltScreenApp, not the stricter NoTerminalApp: a blocked CLI tool
-		// or a GUI program holding the PTY must never lock the panels away,
-		// so Ctrl+O still reaches f4 while a child is merely busy (#50). The
-		// cost is that mc, whose own Ctrl+O leaves the alternate screen, hands
-		// f4 the next press (#249) -- the lock-out is the worse of the two.
-		DefaultKeys:  []string{"CtrlO:NoAltScreenApp", "Esc:EscToggle", "Del:EscToggle", "NumDel:EscToggle"},
+		// Ctrl+O belongs to the program running in the terminal, as in far2l:
+		// mc (#249) and Far Manager (#1376) use it themselves, so it stands
+		// down under NoTerminalApp while a child is busy. A blocked CLI tool
+		// or a GUI program holding the PTY must still never lock the panels
+		// away (#50), so Ctrl+Alt+Z -- far2l's key for leaving a running
+		// command -- raises them under the looser NoAltScreenApp, in every
+		// state where Ctrl+O used to. Both are ordinary bindings and can be
+		// reassigned in the hotkey settings.
+		DefaultKeys:  []string{"CtrlO:NoTerminalApp", "CtrlAltZ:NoAltScreenApp", "Esc:EscToggle", "Del:EscToggle", "NumDel:EscToggle"},
 		DefaultAreas: []string{"Terminal"},
 		Handler: withPF(func(pf *panel.PanelsFrame) {
 			pf.TogglePanelsVisibility()
@@ -1511,7 +1692,7 @@ func init() {
 		Label:        "Toggle Left Panel",
 		Description:  "Show or hide the left panel",
 		DescKey:      "Action.Panel.ToggleLeftPanel.Desc",
-		DefaultKeys:  []string{"CtrlF1:NoAltScreenApp"},
+		DefaultKeys:  []string{"CtrlF1:NoTerminalApp"},
 		DefaultAreas: []string{"Terminal"},
 		Handler: withPF(func(pf *panel.PanelsFrame) {
 			allPanelsHidden := !pf.ShowLeftPanel && !pf.ShowRightPanel
@@ -1540,7 +1721,7 @@ func init() {
 		Label:        "Toggle Right Panel",
 		Description:  "Show or hide the right panel",
 		DescKey:      "Action.Panel.ToggleRightPanel.Desc",
-		DefaultKeys:  []string{"CtrlF2:NoAltScreenApp"},
+		DefaultKeys:  []string{"CtrlF2:NoTerminalApp"},
 		DefaultAreas: []string{"Terminal"},
 		Handler: withPF(func(pf *panel.PanelsFrame) {
 			allPanelsHidden := !pf.ShowLeftPanel && !pf.ShowRightPanel
@@ -1569,7 +1750,7 @@ func init() {
 		Label:        "Toggle Passive Panel",
 		Description:  "Show or hide the passive panel",
 		DescKey:      "Action.Panel.TogglePassivePanel.Desc",
-		DefaultKeys:  []string{"CtrlP:NoAltScreenApp"},
+		DefaultKeys:  []string{"CtrlP:NoTerminalApp"},
 		DefaultAreas: []string{"Terminal"},
 		Handler: withPF(func(pf *panel.PanelsFrame) {
 			pf.ExitWide()
@@ -1781,7 +1962,7 @@ func init() {
 		Label:       "Sync Panels",
 		Description: "Open the active panel's directory in the passive panel",
 		DescKey:     "Action.Panel.SyncPanels.Desc",
-		DefaultKeys: []string{"AltI"},
+		DefaultKeys: []string{"AltShiftI"},
 		Handler:     withPF(func(pf *panel.PanelsFrame) { pf.SyncPassivePanel() }),
 	})
 	registerAction(action.Action{
@@ -1849,8 +2030,31 @@ func init() {
 		DescKey:     "Action.Panel.ViewWide.Desc",
 		DefaultKeys: []string{"Ctrl4"},
 		Visible:     func() bool { return !isAIPanelActive() },
-		Handler:     withPF(func(pf *panel.PanelsFrame) { pf.SetWidePanel(pf.ActiveIdx) }),
+		Handler:     withPF(func(pf *panel.PanelsFrame) { pf.SetPanelViewMode(pf.ActiveIdx, panel.ViewModeWide) }),
 	})
+	// far2l's other six panel modes, Ctrl+5 .. Ctrl+9 and Ctrl+0 (f4 #1400).
+	for _, spec := range []struct {
+		name, label, description, descKey, key string
+		mode                                   panel.ViewMode
+	}{
+		{"Panel.ViewMode5", "Panel Mode 5", "Set active panel to panel mode 5", "Action.Panel.ViewMode5.Desc", "Ctrl5", panel.ViewMode5},
+		{"Panel.ViewMode6", "Panel Mode 6", "Set active panel to panel mode 6", "Action.Panel.ViewMode6.Desc", "Ctrl6", panel.ViewMode6},
+		{"Panel.ViewMode7", "Panel Mode 7", "Set active panel to panel mode 7", "Action.Panel.ViewMode7.Desc", "Ctrl7", panel.ViewMode7},
+		{"Panel.ViewMode8", "Panel Mode 8", "Set active panel to panel mode 8", "Action.Panel.ViewMode8.Desc", "Ctrl8", panel.ViewMode8},
+		{"Panel.ViewMode9", "Panel Mode 9", "Set active panel to panel mode 9", "Action.Panel.ViewMode9.Desc", "Ctrl9", panel.ViewMode9},
+		{"Panel.ViewMode0", "Panel Mode 0", "Set active panel to panel mode 0", "Action.Panel.ViewMode0.Desc", "Ctrl0", panel.ViewMode0},
+	} {
+		registerAction(action.Action{
+			Name:        spec.name,
+			Area:        "Shell",
+			Label:       spec.label,
+			Description: spec.description,
+			DescKey:     spec.descKey,
+			DefaultKeys: []string{spec.key},
+			Visible:     func() bool { return !isAIPanelActive() },
+			Handler:     withPF(func(pf *panel.PanelsFrame) { pf.SetPanelViewMode(pf.ActiveIdx, spec.mode) }),
+		})
+	}
 	registerAction(action.Action{
 		Name:        "Panel.SortByName",
 		Area:        "Shell",
@@ -1903,7 +2107,7 @@ func init() {
 		LabelKey:     "Menu.Left.DriveMenu",
 		Description:  "Show the drive menu for the left panel",
 		DescKey:      "Action.Panel.LeftDriveMenu.Desc",
-		DefaultKeys:  []string{"AltF1:NoAltScreenApp", "CtrlShiftLeft:NoAltScreenApp"},
+		DefaultKeys:  []string{"AltF1:NoTerminalApp", "CtrlShiftLeft:NoTerminalApp"},
 		DefaultAreas: []string{"Terminal"},
 		Handler:      withPF(func(pf *panel.PanelsFrame) { pf.ShowDriveMenu(0) }),
 	})
@@ -1914,7 +2118,7 @@ func init() {
 		LabelKey:     "Menu.Right.DriveMenu",
 		Description:  "Show the drive menu for the right panel",
 		DescKey:      "Action.Panel.RightDriveMenu.Desc",
-		DefaultKeys:  []string{"AltF2:NoAltScreenApp", "CtrlShiftRight:NoAltScreenApp"},
+		DefaultKeys:  []string{"AltF2:NoTerminalApp", "CtrlShiftRight:NoTerminalApp"},
 		DefaultAreas: []string{"Terminal"},
 		Handler:      withPF(func(pf *panel.PanelsFrame) { pf.ShowDriveMenu(1) }),
 	})
@@ -1993,9 +2197,10 @@ func init() {
 		Name:         "App.Quit",
 		Area:         "Shell",
 		Label:        "Quit",
+		LabelKey:     "KeyBar.F10",
 		Description:  "Quit f4",
 		DescKey:      "Action.App.Quit.Desc",
-		DefaultKeys:  []string{"F10:NoAltScreenApp"},
+		DefaultKeys:  []string{"F10:NoTerminalApp"},
 		DefaultAreas: []string{"Terminal"},
 		Handler:      func() bool { return vtui.FrameManager.EmitCommand(vtui.CmQuit, nil) },
 	})
@@ -2207,6 +2412,28 @@ func init() {
 		DefaultKeys: []string{"CtrlShiftN"},
 		MenuPath:    "Edit",
 		Handler:     withMultiEditor(func(ev *editor.EditorView) { ev.AddCursorAtNextOccurrence() }),
+	})
+	registerAction(action.Action{
+		Name:        "Editor.SkipOccurrence",
+		Area:        "Editor",
+		Label:       "Skip Occurrence",
+		LabelKey:    "Action.Editor.SkipOccurrence",
+		Description: "Move the last added cursor to the next copy of the selected text, without keeping the one it leaves",
+		DescKey:     "Action.Editor.SkipOccurrence.Desc",
+		DefaultKeys: []string{"CtrlAltShiftN"},
+		MenuPath:    "Edit",
+		Handler:     withMultiEditor(func(ev *editor.EditorView) { ev.SkipOccurrence() }),
+	})
+	registerAction(action.Action{
+		Name:        "Editor.RemoveLastOccurrence",
+		Area:        "Editor",
+		Label:       "Remove Last Occurrence",
+		LabelKey:    "Action.Editor.RemoveLastOccurrence",
+		Description: "Take back the last added cursor and go back to the previous copy",
+		DescKey:     "Action.Editor.RemoveLastOccurrence.Desc",
+		DefaultKeys: []string{"CtrlAltShiftU"},
+		MenuPath:    "Edit",
+		Handler:     withMultiEditor(func(ev *editor.EditorView) { ev.RemoveLastOccurrence() }),
 	})
 	registerAction(action.Action{
 		Name:        "Editor.SelectAllOccurrences",
