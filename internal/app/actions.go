@@ -25,6 +25,7 @@ import (
 	"github.com/unxed/f4/internal/history"
 	"github.com/unxed/f4/internal/i18n"
 	"github.com/unxed/f4/internal/ini"
+	"github.com/unxed/f4/internal/install"
 	"github.com/unxed/f4/internal/media"
 	"github.com/unxed/f4/internal/piecetable"
 	"github.com/unxed/f4/internal/plughost"
@@ -33,6 +34,7 @@ import (
 	"github.com/unxed/f4/internal/toast"
 	"github.com/unxed/f4/internal/viewer"
 	"github.com/unxed/f4/vfs"
+	"github.com/unxed/f4/vfs/hostmode"
 	"github.com/unxed/vtinput"
 	"github.com/unxed/vtui"
 )
@@ -140,15 +142,32 @@ func actionFoldersHistory(pf *panel.PanelsFrame) {
 		}
 	}
 
-	// Shared "cd on active panel" path used by bare Enter and by mouse click.
-	gotoActive := func(pos int) {
-		search.cleanup()
-		menu.Close()
-		if targetPanel := pf.GetActivePanel(); targetPanel != nil {
+	// navigateFolderHistorySelection resolves one chosen entry. A
+	// panel-plugin-owned entry (f4#262) is not a real path: it is resolved by
+	// asking whichever panel already has that session open to move itself
+	// there, never by handing its display text to targetPanel as if it were
+	// one, and never by opening a new connection. targetPanel only matters
+	// for an ordinary path entry.
+	navigateFolderHistorySelection := func(pos int, targetPanel *panel.FileSystemPanel) {
+		if pos < 0 || pos >= len(richFolders) {
+			return
+		}
+		if rec := richFolders[pos]; rec.IsPluginEntry() {
+			pf.NavigateOpenPluginHistoryEntry(rec.PluginType, rec.PluginRef)
+			return
+		}
+		if targetPanel != nil {
 			// The menu is oldest → newest. If the selected path disappeared,
 			// navigateAvailableFolderHistory walks toward newer entries.
 			pf.NavigateAvailableFolderHistory(targetPanel, h, pos, -1)
 		}
+	}
+
+	// Shared "cd on active panel" path used by bare Enter and by mouse click.
+	gotoActive := func(pos int) {
+		search.cleanup()
+		menu.Close()
+		navigateFolderHistorySelection(pos, pf.GetActivePanel())
 	}
 	menu.OnAction = func(int) {
 		if historyPos, _, ok := search.selected(); ok {
@@ -177,7 +196,12 @@ func actionFoldersHistory(pf *panel.PanelsFrame) {
 			if path := pins.SlotAt(int(e.VirtualKeyCode - vtinput.VK_0)); path != "" {
 				search.cleanup()
 				menu.Close()
-				if targetPanel := pf.GetActivePanel(); targetPanel != nil {
+				// A pinned entry can be a panel-plugin-owned one (f4#262):
+				// its "path" is display text, not something NavigateToPath
+				// can open, so route it the same way an ordinary Enter would.
+				if pos := indexOfFolderHistoryName(richFolders, path); pos >= 0 && richFolders[pos].IsPluginEntry() {
+					navigateFolderHistorySelection(pos, nil)
+				} else if targetPanel := pf.GetActivePanel(); targetPanel != nil {
 					pf.NavigateToPath(targetPanel, path)
 				}
 			}
@@ -207,9 +231,7 @@ func actionFoldersHistory(pf *panel.PanelsFrame) {
 			if shift {
 				search.cleanup()
 				menu.Close()
-				if targetPanel := pf.GetInactivePanel(); targetPanel != nil {
-					pf.NavigateAvailableFolderHistory(targetPanel, h, historyPos, -1)
-				}
+				navigateFolderHistorySelection(historyPos, pf.GetInactivePanel())
 				return true
 			}
 			gotoActive(historyPos)
@@ -512,6 +534,20 @@ func confirmAndClearRichHistory(title, providerName string, h *[]history.History
 		}
 	}
 }
+
+// indexOfFolderHistoryName returns the position of the first record whose
+// Name equals name, or -1. Pinned folders (panel.FolderPins) are keyed by
+// this same Name string, including for a panel-plugin-owned entry whose Name
+// is display text rather than a real path.
+func indexOfFolderHistoryName(records []history.HistoryRecord, name string) int {
+	for i, record := range records {
+		if record.Name == name {
+			return i
+		}
+	}
+	return -1
+}
+
 func confirmAndPruneMissingFolderHistory(h *[]string, rich *[]history.HistoryRecord, hp *history.F4HistoryProvider, search *historySearch, menu *vtui.VMenu) {
 	buttons := []string{i18n.Msg("vtui.Ok"), i18n.Msg("vtui.Cancel")}
 	dlg := vtui.ShowMessage(i18n.Msg("History.FoldersTitle"), i18n.Msg("History.ConfirmPruneMissing"), buttons)
@@ -522,7 +558,11 @@ func confirmAndPruneMissingFolderHistory(h *[]string, rich *[]history.HistoryRec
 		kept := make([]history.HistoryRecord, 0, len(*rich))
 		for _, record := range *rich {
 			p := record.Name
-			if record.Lock {
+			// A panel-plugin-owned entry's Name is display text, not a real
+			// path (f4#262): os.Stat on it says nothing about whether the
+			// entry is still reachable, so it is kept unconditionally, the
+			// same as a locked entry.
+			if record.Lock || record.IsPluginEntry() {
 				kept = append(kept, record)
 				continue
 			}
@@ -587,8 +627,9 @@ func actionSortMenuForPanel(pf *panel.PanelsFrame, fsp *panel.FileSystemPanel) {
 		})
 	}
 
-	// The last row is a toggle rather than a mode, the way far puts "use sort
-	// groups" below the mode list. Its index is len(entries).
+	// The next two rows are toggles rather than modes, the way far puts "use
+	// sort groups" below the mode list. Their indices are len(entries) and
+	// len(entries)+1.
 	groupsPrefix := "  "
 	if fsp.UseSortGroups {
 		groupsPrefix = "✓ "
@@ -598,14 +639,28 @@ func actionSortMenuForPanel(pf *panel.PanelsFrame, fsp *panel.FileSystemPanel) {
 		Shortcut: keymap.MenuShortcutsForAction("Shell", "Panel.SortUseGroups"),
 	})
 
+	// Numeric ("natural") name sort (f4#1471): far3 shows this as a checkbox
+	// next to sort-by-name; f4's sort menu keeps every boolean modifier in the
+	// same toggle-row style as "use sort groups" instead.
+	numericPrefix := "  "
+	if fsp.SortNumeric {
+		numericPrefix = "✓ "
+	}
+	menu.AddItem(vtui.MenuItem{
+		Text:     numericPrefix + i18n.Msg("Menu.SortNumeric"),
+		Shortcut: keymap.MenuShortcutsForAction("Shell", "Panel.SortNumeric"),
+	})
+
 	menu.AddItem(vtui.MenuItem{Text: i18n.Msg("Group.Menu")})
 	menu.SetSelectPos(selected)
 	menu.OnAction = func(idx int) {
 		switch {
 		case idx >= 0 && idx < len(entries):
 			fsp.SetSortMode(entries[idx].mode)
-		case idx == len(entries)+1:
+		case idx == len(entries)+2:
 			fsp.ShowGroupMenu()
+		case idx == len(entries)+1:
+			fsp.ToggleSortNumeric()
 		case idx == len(entries):
 			fsp.ToggleSortGroups()
 		default:
@@ -615,7 +670,7 @@ func actionSortMenuForPanel(pf *panel.PanelsFrame, fsp *panel.FileSystemPanel) {
 		vtui.FrameManager.Redraw()
 	}
 
-	w, h := 36, len(entries)+4
+	w, h := 36, len(entries)+5
 	panelX1, panelY1, panelX2, panelY2 := fsp.GetPosition()
 	panelW := panelX2 - panelX1 + 1
 	panelH := panelY2 - panelY1 + 1
@@ -3135,6 +3190,23 @@ func actionDeletePermanent(pf *panel.PanelsFrame) {
 	actionDeleteWithDisposition(pf, vfs.DeletePermanently, true)
 }
 
+// deleteRefreshCallback is ExecuteDeleteOpWithDispositionAt's onComplete: stay
+// on the first requested name still there afterward (delete failed on it —
+// e.g. no permission, or the file is in use) instead of always jumping to the
+// successor the caller already put in fsp.PendingSelection for when every
+// name was actually removed (f4 #1430).
+func deleteRefreshCallback(pf *panel.PanelsFrame, fsp *panel.FileSystemPanel, activeVfs vfs.VFS, basePath string, names []string) func() {
+	return func() {
+		for _, name := range names {
+			if _, err := activeVfs.Stat(context.Background(), activeVfs.Join(basePath, name)); err == nil {
+				fsp.PendingSelection = name
+				break
+			}
+		}
+		pf.RefreshAll()
+	}
+}
+
 func actionDeleteWithDisposition(pf *panel.PanelsFrame, disposition vfs.DeleteDisposition, explicitPermanent bool) {
 	fsp := pf.GetActivePanel()
 	if fsp == nil {
@@ -3166,7 +3238,7 @@ func actionDeleteWithDisposition(pf *panel.PanelsFrame, disposition vfs.DeleteDi
 	if !config.App.ConfirmDelete {
 		fsp.PendingSelection = fsp.GetSuccessorName()
 		stopPlayerForDelete(pf, activeVfs, basePath, names)
-		go fileops.ExecuteDeleteOpWithDispositionAt(activeVfs, basePath, names, config.App.DefaultFileOpMode, disposition, pf.RefreshAll)
+		go fileops.ExecuteDeleteOpWithDispositionAt(activeVfs, basePath, names, config.App.DefaultFileOpMode, disposition, deleteRefreshCallback(pf, fsp, activeVfs, basePath, names))
 		return
 	}
 
@@ -3232,7 +3304,7 @@ func actionDeleteWithDisposition(pf *panel.PanelsFrame, disposition vfs.DeleteDi
 		fsp.PendingSelection = fsp.GetSuccessorName()
 		dlg.Close()
 		stopPlayerForDelete(pf, activeVfs, basePath, names)
-		go fileops.ExecuteDeleteOpWithDispositionAt(activeVfs, basePath, names, mode, disposition, pf.RefreshAll)
+		go fileops.ExecuteDeleteOpWithDispositionAt(activeVfs, basePath, names, mode, disposition, deleteRefreshCallback(pf, fsp, activeVfs, basePath, names))
 	}
 
 	if config.App.DeleteCancelFocused {
@@ -4505,7 +4577,7 @@ type far2lHistoryLoader func(history.Far2lHistoryFile, string) ([]history.Histor
 type far2lHistoryMerger func(*history.F4HistoryProvider, []history.HistoryRecord) (int, error)
 
 func importFar2lHistoryFile(path, title, prompt, subject string, load far2lHistoryLoader, merge far2lHistoryMerger) {
-	home, err := os.UserHomeDir()
+	home, err := hostmode.UserHomeDir()
 	if err != nil {
 		vtui.ShowMessage(" Error ", "Cannot find user home directory.", []string{"&Ok"})
 		return
@@ -4616,6 +4688,105 @@ func actionImportFar2lFolderHistory(_ *panel.PanelsFrame) {
 	)
 }
 
+// shellHistoryChoice pairs a ShellKind with the button label offered for it
+// in actionImportShellHistory's picker.
+type shellHistoryChoice struct {
+	shell history.ShellKind
+	label string
+}
+
+// shellHistoryChoices orders the bash/zsh picker so the shell $SHELL points
+// at comes first -- the same signal install.DetectShellProfile already uses
+// to pick a profile file for `f4 --install`. $SHELL names the user's login
+// shell, not necessarily whatever process actually launched f4, so this is
+// only a default suggestion for which button to reach for: it is never
+// enough on its own to skip the choice and just guess (f4#1505).
+func shellHistoryChoices() []shellHistoryChoice {
+	bash := shellHistoryChoice{history.ShellBash, "&Bash"}
+	zsh := shellHistoryChoice{history.ShellZsh, "&Zsh"}
+	if profile, ok := install.DetectShellProfile("", os.Getenv("SHELL")); ok && profile.Shell == "zsh" {
+		return []shellHistoryChoice{zsh, bash}
+	}
+	return []shellHistoryChoice{bash, zsh}
+}
+
+// actionImportShellHistory implements f4#1505's manual, POSIX-only first
+// slice: pick which shell's history file to read (bash or zsh -- cmd.exe
+// and PowerShell are deliberately out of scope, and so is the optional
+// reverse direction, f4 history -> shell), then merge it into f4's own
+// "cmdline" history.
+func actionImportShellHistory(pf *panel.PanelsFrame) {
+	choices := shellHistoryChoices()
+	buttons := make([]string, 0, len(choices)+1)
+	for _, c := range choices {
+		buttons = append(buttons, c.label)
+	}
+	buttons = append(buttons, "Cancel")
+
+	dlg := vtui.ShowMessage(
+		" Import Shell History ",
+		"Import command history from which shell?\nThis reads that shell's own history file and merges it with your current command history.",
+		buttons,
+	)
+	dlg.OnResult = func(code int) {
+		if code < 0 || code >= len(choices) {
+			return
+		}
+		importShellHistoryFile(pf, choices[code].shell)
+	}
+}
+
+// importShellHistoryFile does the actual read-parse-merge-save for one
+// shell, once actionImportShellHistory knows which one to use.
+func importShellHistoryFile(pf *panel.PanelsFrame, shell history.ShellKind) {
+	home, err := hostmode.UserHomeDir()
+	if err != nil {
+		vtui.ShowMessage(" Error ", "Cannot find user home directory.", []string{"&Ok"})
+		return
+	}
+	path := history.ShellHistoryPath(shell, os.Getenv("HISTFILE"), home)
+	// #nosec G703 -- path is history.ShellHistoryPath's answer: either the
+	// user's own $HISTFILE or a default filename under hostmode.UserHomeDir(),
+	// both read from this same local process's environment, not from any
+	// remote or otherwise attacker-controlled input.
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		vtui.ShowMessage(" Error ", fmt.Sprintf("%s history not found at:\n%s", shell, path), []string{"&Ok"})
+		return
+	}
+
+	vtui.RunAsync(func(ctx *vtui.TaskContext) {
+		// #nosec G703 -- same path as above: the user's own shell history
+		// file, not attacker-controlled input.
+		data, readErr := os.ReadFile(path)
+		ctx.RunOnUI(func() {
+			if readErr != nil {
+				vtui.ShowMessage(" Error ", fmt.Sprintf("Failed to read shell history:\n%v", readErr), []string{"&Ok"})
+				return
+			}
+
+			hp, isF4 := vtui.GlobalHistoryProvider.(*history.F4HistoryProvider)
+			if !isF4 {
+				vtui.ShowMessage(" Error ", "Incompatible history provider.", []string{"&Ok"})
+				return
+			}
+
+			imported := history.ParseShellHistory(shell, data)
+			current := hp.LoadRichHistory("cmdline")
+
+			limit := 100
+			if pf != nil && pf.CmdLine.Edit.HistoryLimit > 0 {
+				limit = pf.CmdLine.Edit.HistoryLimit
+			}
+			merged, added := history.MergeShellHistoryRecords(current, imported, limit)
+			hp.SaveRichHistory("cmdline", merged)
+			if pf != nil {
+				pf.CmdLine.Edit.History = history.ExtractNames(merged)
+			}
+			toast.Show(fmt.Sprintf("Imported %d new command(s) from %s history.", added, shell), 3*time.Second)
+		})
+	})
+}
+
 type far2lSettingFile struct {
 	name   string
 	target string
@@ -4643,7 +4814,7 @@ func importFar2lSettings(sourceDir string, files []far2lSettingFile) ([]string, 
 }
 
 func actionImportFar2lSettings(_ *panel.PanelsFrame) {
-	home, err := os.UserHomeDir()
+	home, err := hostmode.UserHomeDir()
 	if err != nil {
 		vtui.ShowMessage(" Error ", "Cannot find user home directory.", []string{"&Ok"})
 		return

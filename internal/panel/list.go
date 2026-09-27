@@ -113,6 +113,15 @@ func (f *FileEntry) displayName(name string) string {
 	if f.Name == ".." {
 		return ".."
 	}
+	// A name ReadDir/Stat mapped into the private-use range (vfs/pua.go,
+	// because it wasn't valid UTF-8 on disk) carries every original byte,
+	// but the private-use codepoints it uses have no glyph in any font.
+	// f.Name itself stays mapped for selection, sorting, path construction
+	// and persistence; only the copy painted to the screen is unmapped back
+	// to the original bytes here, so it renders exactly as an unmapped raw
+	// name already does (vtui substitutes "?" for whatever it still can't
+	// decode, same as before this mapping existed).
+	name = vfs.DisplayName(name)
 	marker := ""
 	if config.App.ShowHighlightMarks {
 		marker = theme.GlobalFileHighlighter.GetMarker(&f.VFSItem)
@@ -534,6 +543,7 @@ type FileSystemPanel struct {
 	FastFindMode               bool
 	FastFindStr                string
 	fastFindMatcherKey         string
+	fastFindMatcherStrict      bool
 	fastFindMatchers           []*vtui.FuzzyMatcher
 	// autoFilterOn is set while the quick search is narrowing the panel
 	// rather than moving the cursor. unfilteredEntries then holds the
@@ -554,6 +564,13 @@ type FileSystemPanel struct {
 	// UseSortGroups clusters the panel by the Group-bearing highlight.ini
 	// rules before the sort mode is applied (far's Shift+F11).
 	UseSortGroups bool
+	// SortNumeric makes name comparisons treat runs of digits inside a file
+	// name as numbers instead of plain text (far3's "numeric sort" checkbox
+	// next to sort-by-name, f4#1471): "2.Track_2" then sorts before
+	// "10.Track_10" instead of after it. It modifies how names compare
+	// everywhere a name is the sort key or its tie-break, the same way
+	// UseSortGroups modifies clustering regardless of SortMode.
+	SortNumeric bool
 
 	lastDirMTime time.Time
 	DirCache     map[dirCacheKey]DirCacheEntry
@@ -852,6 +869,28 @@ func (fp *FileSystemPanel) ToggleSortGroups() {
 	fp.SetUseSortGroups(!fp.UseSortGroups)
 }
 
+// SetSortNumeric switches whether name comparisons treat digit runs as
+// numbers. Like a sort mode change it goes through ReadDirectory, so the
+// cursor is kept on the same file while the rows move under it.
+func (fp *FileSystemPanel) SetSortNumeric(numeric bool) {
+	if fp == nil || fp.SortNumeric == numeric {
+		return
+	}
+	fp.SortNumeric = numeric
+	if fp.GroupBy != GroupNone {
+		fp.SetGrouping(fp.GroupBy, fp.GroupReverse, fp.GroupFoldersSeparately)
+		return
+	}
+	fp.ReadDirectory()
+}
+
+func (fp *FileSystemPanel) ToggleSortNumeric() {
+	if fp == nil {
+		return
+	}
+	fp.SetSortNumeric(!fp.SortNumeric)
+}
+
 // sortGroupsActive reports whether this panel's entries have to be clustered:
 // the panel asked for it and there is at least one configured group.
 func (fp *FileSystemPanel) sortGroupsActive() bool {
@@ -884,6 +923,9 @@ func (fp *FileSystemPanel) sortEntriesAt(now time.Time) {
 	// is not safe for concurrent use.
 	nameCollator := collate.New(language.Und, collate.IgnoreCase, collate.Force)
 	compareName := func(left, right string) int {
+		if fp.SortNumeric {
+			return naturalCompare(left, right, nameCollator.CompareString)
+		}
 		return nameCollator.CompareString(left, right)
 	}
 
@@ -2093,6 +2135,38 @@ func (fp *FileSystemPanel) SetKnownDirectoryPath(target string) error {
 	return fp.Vfs.SetPath(target)
 }
 
+// navigateElevatedDirectoryAsync resolves newPath off the UI goroutine for an
+// OSVFS target that NeedsElevation says would otherwise block resolving
+// through the sudo helper (f4#1411). It mirrors the synchronous Enter-key
+// handling in processKey, just deferred past a RunOnUI hop: the (possibly
+// slow) resolution runs on a background goroutine, and only the actual path
+// change — an instant field write — happens back on the UI goroutine, which
+// is the only place mutating fp.Vfs is safe.
+func (fp *FileSystemPanel) navigateElevatedDirectoryAsync(osfs *vfs.OSVFS, newPath, oldPath, selectedName string) {
+	sourceVFS := fp.Vfs
+	vtui.RunAsync(func(task *vtui.TaskContext) {
+		abs, err := osfs.ResolveElevated(newPath)
+		task.RunOnUI(func() {
+			if !fileops.SameVFSInstance(fp.Vfs, sourceVFS) || fp.Vfs.GetPath() != oldPath {
+				// The panel navigated elsewhere while the sudo prompt was up;
+				// applying this result now would clobber wherever it is now.
+				return
+			}
+			if err != nil {
+				vtui.ShowMessage(" Error ", fmt.Sprintf("Cannot access folder:\n%v", err), []string{"&Ok"})
+				return
+			}
+			osfs.CommitPath(abs)
+			if selectedName == ".." {
+				fp.PendingSelection = fp.Vfs.Base(oldPath)
+			} else {
+				fp.PendingSelection = ".."
+			}
+			fp.ReadDirectory()
+		})
+	})
+}
+
 func (fp *FileSystemPanel) SuppressNextFolderHistory(path string) {
 	fp.suppressFolderHistoryToken++
 	fp.suppressFolderHistoryPath = path
@@ -2151,6 +2225,25 @@ func ShouldRecordFolderHistory(fp *FileSystemPanel, path string) bool {
 	// filepath.IsAbs does not treat a slash-rooted POSIX path as absolute on
 	// Windows, although a remote Unix VFS can legitimately return one there.
 	return !filepath.IsAbs(path) && !strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "\\")
+}
+
+// RecordFolderHistoryEntry records the folder-history entry, if any, for
+// loadVFS's current path. A VFS that implements vfs.HistoryPathProvider
+// (a panel plugin's session, e.g. NetFox) owns the decision entirely
+// (f4#262): whatever it hands back through HistoryEntry is what gets
+// recorded, and it gets nothing at all when the plugin declines. Any other
+// VFS falls back to the real-path rules in ShouldRecordFolderHistory, exactly
+// as before this hook existed.
+func RecordFolderHistoryEntry(fp *FileSystemPanel, loadVFS vfs.VFS, path string) {
+	if provider, ok := loadVFS.(vfs.HistoryPathProvider); ok {
+		if display, ref, ok := provider.HistoryEntry(); ok {
+			history.AddPluginFolderHistory(display, fmt.Sprintf("%T", loadVFS), ref)
+		}
+		return
+	}
+	if ShouldRecordFolderHistory(fp, path) {
+		history.AddFolderHistory(path)
+	}
 }
 
 // showDirectoryError keeps asynchronous refresh failures from stacking modal
@@ -2226,11 +2319,11 @@ func (fp *FileSystemPanel) readDirectoryEx(keepEntries bool) {
 		fp.clearCalculatedPanelTotal()
 	}
 	fp.lastLoadedPath = path
-	if directoryChanged && !suppressFolderHistory && ShouldRecordFolderHistory(fp, path) {
+	if directoryChanged && !suppressFolderHistory {
 		// Record accepted navigation in UI order, not in backend completion
 		// order. Otherwise an older slow cloud ReadDir can finish after a newer
 		// visit and move its path to the front of the global MRU history.
-		history.AddFolderHistory(path)
+		RecordFolderHistoryEntry(fp, loadVFS, path)
 	}
 
 	if fp.PendingSelection == "" {
@@ -3017,15 +3110,22 @@ func (fp *FileSystemPanel) fastFindMatch(name string) (startRunes, matchedRunes 
 		return 0, 0, anywhere
 	}
 	// Matchers are cached per query text: the needle tables are built once
-	// per keystroke, not once per visible row per redraw.
-	if fp.fastFindMatcherKey != queryText {
+	// per keystroke, not once per visible row per redraw. The strict setting
+	// is part of the cache key too, so toggling it (a "live" f4:config
+	// option) takes effect on the next redraw instead of the next keystroke.
+	strict := config.App.PanelStrictAutoFilter
+	if fp.fastFindMatcherKey != queryText || fp.fastFindMatcherStrict != strict {
 		fp.fastFindMatcherKey = queryText
+		fp.fastFindMatcherStrict = strict
 		fp.fastFindMatchers = fp.fastFindMatchers[:0]
 		for _, query := range []string{
 			queryText,
 			vtui.GlobalXlator.TranscodeString(queryText),
 		} {
 			if m := vtui.NewFuzzyMatcher(query, false); m != nil {
+				if strict {
+					m.Strict()
+				}
 				fp.fastFindMatchers = append(fp.fastFindMatchers, m)
 			}
 		}
@@ -3315,6 +3415,16 @@ func (fp *FileSystemPanel) processKey(e *vtinput.InputEvent, allowProviderPanelE
 		return true
 
 	case vtinput.VK_UP, vtinput.VK_DOWN, vtinput.VK_LEFT, vtinput.VK_RIGHT, vtinput.VK_PRIOR, vtinput.VK_NEXT, vtinput.VK_HOME, vtinput.VK_END:
+		if ctrl && (e.VirtualKeyCode == vtinput.VK_PRIOR || e.VirtualKeyCode == vtinput.VK_NEXT) {
+			// CtrlPgUp/CtrlPgDn are hotkeys (Panel.GoParent / Panel.EnterDirectory).
+			// A real keypress never reaches here: the hotkey manager consumes it
+			// before FrameManager.EventFilter calls ProcessKey. An injected event
+			// (a macro's Keys("CtrlPgUp")) bypasses that filter and would
+			// otherwise be swallowed here as a plain page-up/down cursor move,
+			// landing on ".." without actually entering it (f4 #1394). Declining
+			// it lets step 4's MacroHotkey fallback run the real action.
+			return false
+		}
 		// FAR-style Shift+nav selection.
 		//
 		// The session concept unifies "select" and "deselect"
@@ -3521,6 +3631,14 @@ func (fp *FileSystemPanel) processKey(e *vtinput.InputEvent, allowProviderPanelE
 				oldPath := fp.Vfs.GetPath()
 				newPath := fp.Vfs.Join(oldPath, selected.Name)
 				vtui.DebugLog("PANEL: Navigating %q -> %q", oldPath, newPath)
+				if osfs, ok := fp.Vfs.(*vfs.OSVFS); ok && osfs.NeedsElevation(newPath) {
+					// Resolving this path would consult the sudo helper, which can
+					// block for minutes on a slow PAM prompt. f4 has one cooperative
+					// UI goroutine, so doing that here would freeze the whole UI
+					// (f4#1411); resolve it off the UI goroutine instead.
+					fp.navigateElevatedDirectoryAsync(osfs, newPath, oldPath, selected.Name)
+					return true
+				}
 				if err := fp.SetKnownDirectoryPath(newPath); err == nil {
 					if selected.Name == ".." {
 						fp.PendingSelection = fp.Vfs.Base(oldPath)

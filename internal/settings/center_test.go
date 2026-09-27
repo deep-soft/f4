@@ -343,7 +343,7 @@ func TestSettingsActionCaptionsAppearOnce(t *testing.T) {
 		titleX := c.page.X1 + (c.page.X2-c.page.X1+1-vtui.StringWidth(title))/2
 		for i, ch := range title {
 			cell := scr.GetCell(titleX+i, c.Y1+1)
-			if testutil.Rune(cell.Char) != ch || cell.Attributes != vtui.Palette[vtui.ColDialogBoxTitle] {
+			if vtui.CellBaseRune(cell.Char) != ch || cell.Attributes != vtui.Palette[vtui.ColDialogBoxTitle] {
 				t.Fatal("category title is not centered or does not follow the palette")
 			}
 		}
@@ -359,7 +359,7 @@ func TestSettingsActionCaptionsAppearOnce(t *testing.T) {
 		var rendered strings.Builder
 		for line := c.page.Y1; line <= c.page.Y2; line++ {
 			for col := c.page.X1; col <= c.page.X2; col++ {
-				rendered.WriteRune(testutil.Rune(scr.GetCell(col, line).Char))
+				rendered.WriteRune(vtui.CellBaseRune(scr.GetCell(col, line).Char))
 			}
 			rendered.WriteByte('\n')
 		}
@@ -404,7 +404,7 @@ func TestSettingsCategoryHeadingNotRepeatedInHelp(t *testing.T) {
 		c.Show(scr)
 		var top strings.Builder
 		for x := c.page.X1; x <= c.help.X2; x++ {
-			top.WriteRune(testutil.Rune(scr.GetCell(x, c.Y1+1).Char))
+			top.WriteRune(vtui.CellBaseRune(scr.GetCell(x, c.Y1+1).Char))
 		}
 		if strings.Count(top.String(), c.categoryLabel("operations")) != 1 {
 			t.Fatalf("category heading must appear once: %q", top.String())
@@ -661,7 +661,7 @@ func TestHotkeyCategoryHidesDescriptionRendering(t *testing.T) {
 				for y := 0; y < 30; y++ {
 					var line strings.Builder
 					for x := 0; x < width; x++ {
-						line.WriteRune(testutil.Rune(scr.GetCell(x, y).Char))
+						line.WriteRune(vtui.CellBaseRune(scr.GetCell(x, y).Char))
 					}
 					if strings.Contains(line.String(), "DESCRIPTION_SENTINEL") {
 						t.Fatal("hidden description overpainted hotkey page")
@@ -762,6 +762,64 @@ func TestSettingsCenterOpensMaximizedInASmallTerminal(t *testing.T) {
 	small.ResizeConsole(90, 26)
 	if small.X2 != 89 || small.Y2 != 24 {
 		t.Fatalf("after a resize the window is at %d,%d–%d,%d", small.X1, small.Y1, small.X2, small.Y2)
+	}
+}
+
+// hotkeyTableSizeFakeHost lets a test drive minSettingsScreenWidth's own
+// threshold arithmetic with a known, fixed hotkey-table width, instead of
+// internal/app's real column-width logic (which imports this package, so
+// this package cannot import it back to use the real figure directly).
+type hotkeyTableSizeFakeHost struct {
+	testHost
+	minPageWidth int
+}
+
+func (h hotkeyTableSizeFakeHost) HotkeyTableMinPageWidth() int { return h.minPageWidth }
+
+// The Hotkey Configurator gets its own auto-maximize threshold, computed
+// from the embedded table's own minimum width plus the sidebar's width,
+// rather than the fixed guess every other page keeps: montoner0 found even
+// 150 columns still too narrow for it (#1239 follow-up).
+func TestSettingsCenterOpensMaximizedForHotkeysAtItsComputedThreshold(t *testing.T) {
+	previousHost := host
+	fake := hotkeyTableSizeFakeHost{minPageWidth: 60}
+	Configure(fake)
+	t.Cleanup(func() { Configure(previousHost) })
+
+	d, _ := (coreSettingsProvider{}).Begin(context.Background())
+	defer d.Close()
+	open := func(w, h int) *settingsCenter {
+		c := newSettingsCenter([]*settingsSession{{catalog: (coreSettingsProvider{}).Catalog(), draft: d}})
+		c.selectCategory("hotkeys")
+		c.ResizeConsole(w, h)
+		return c
+	}
+
+	side := open(200, 60).categorySidebarNaturalWidth() + 1
+	minWindowWidth := fake.minPageWidth + side + 4
+	threshold := minScreenWidthForWindow(minWindowWidth)
+	if threshold <= smallSettingsScreenWidth {
+		t.Fatalf("computed threshold %d does not exceed the old fixed guess of %d", threshold, smallSettingsScreenWidth)
+	}
+
+	if c := open(threshold-1, 40); c.SavedBounds == nil {
+		t.Fatalf("%d columns: want the hotkey page maximized (one short of its computed threshold %d)", threshold-1, threshold)
+	}
+	if c := open(threshold, 40); c.SavedBounds != nil {
+		t.Fatalf("%d columns: want the hotkey page at its ordinary size (its computed threshold)", threshold)
+	}
+
+	// A page other than the Hotkey Configurator is unaffected by the fake
+	// host: it keeps the fixed guess.
+	other := newSettingsCenter([]*settingsSession{{catalog: (coreSettingsProvider{}).Catalog(), draft: d}})
+	other.ResizeConsole(smallSettingsScreenWidth-1, 40)
+	if other.SavedBounds == nil {
+		t.Fatalf("a non-hotkeys page below %d columns should still maximize", smallSettingsScreenWidth)
+	}
+	other2 := newSettingsCenter([]*settingsSession{{catalog: (coreSettingsProvider{}).Catalog(), draft: d}})
+	other2.ResizeConsole(smallSettingsScreenWidth, 40)
+	if other2.SavedBounds != nil {
+		t.Fatalf("a non-hotkeys page at %d columns should not maximize", smallSettingsScreenWidth)
 	}
 }
 

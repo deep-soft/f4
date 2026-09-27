@@ -44,22 +44,25 @@ func (v *OSVFS) IsAtRoot() bool {
 	return v.currentPath == "/"
 }
 
-func (v *OSVFS) SetPath(path string) error {
-	vtui.DebugLog("VFS: SetPath(%q) called", path)
+// resolveAndStat resolves path relative to the current directory (following
+// the same Windows reparse-point fallback SetPath uses) and stats the
+// result. It never consults the sudo helper, so SetPath and NeedsElevation
+// can share it without either one triggering the other's side effects.
+func (v *OSVFS) resolveAndStat(path string) (abs string, st os.FileInfo, statErr error) {
 	target := path
 	if !hostpath.IsAbs(path) && hostpath.VolumeName(path) == "" {
 		target = hostpath.Join(v.currentPath, path)
 	}
 	abs, err := hostpath.Abs(target)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
 
 	// First try to verify the original path directly. If it exists, is
 	// accessible and is a directory (or a symlink to one), we keep the
 	// original visual path in the panel without forcing a dereference.
 	if st, errStat := hostfs.Stat(prepareOSPath(abs)); errStat == nil && st.IsDir() {
-		goto verify
+		return abs, st, nil
 	}
 
 	// If direct access failed (e.g. Permission Denied on the Windows system
@@ -72,42 +75,91 @@ func (v *OSVFS) SetPath(path string) error {
 		for _, candidate := range resolveReparseCandidates(abs) {
 			vtui.DebugLog("VFS: SetPath: trying reparse candidate %q -> %q", abs, candidate)
 			if st, errStat := hostfs.Stat(prepareOSPath(candidate)); errStat == nil && st.IsDir() {
-				abs = candidate
-				goto verify
+				return candidate, st, nil
 			}
 		}
 	}
 
-verify:
-	st, err := hostfs.Stat(prepareOSPath(abs))
+	st, statErr = hostfs.Stat(prepareOSPath(abs))
+	return abs, st, statErr
+}
+
+func (v *OSVFS) SetPath(path string) error {
+	vtui.DebugLog("VFS: SetPath(%q) called", path)
+	abs, err := v.resolvePathWithElevation(path)
+	if err != nil {
+		return err
+	}
+	vtui.DebugLog("VFS: Path changed to %q", abs)
+	v.currentPath = abs
+	return nil
+}
+
+// resolvePathWithElevation resolves path exactly as SetPath does, including
+// the sudo fallback, but does not mutate v. SetPath wraps it for ordinary
+// synchronous callers; ResolveElevated exposes it directly for a caller that
+// wants to run the (possibly sudo-blocking) resolution off the UI goroutine
+// and apply the result itself via CommitPath.
+func (v *OSVFS) resolvePathWithElevation(path string) (string, error) {
+	abs, st, err := v.resolveAndStat(path)
 	if err != nil {
 		if os.IsPermission(err) && globalSudoClient.IsAvailable() {
 			vtui.DebugLog("VFS: SetPath: Permission denied for %q, checking via sudo...", abs)
 			item, sudoErr := globalSudoClient.Stat(prepareOSPath(abs))
 			if sudoErr == nil {
 				if item.IsDir {
-					vtui.DebugLog("VFS: Path changed to %q (via sudo Stat)", abs)
-					v.currentPath = abs
-					return nil
+					return abs, nil
 				}
 				vtui.DebugLog("VFS: SetPath(%q) FAILED: not a directory (via sudo Stat)", abs)
-				return os.ErrInvalid
+				return "", os.ErrInvalid
 			}
-			return sudoErr
+			return "", sudoErr
 		}
-		return err
+		return "", err
 	}
 	if !st.IsDir() {
 		vtui.DebugLog("VFS: SetPath(%q) FAILED: not a directory", abs)
-		return os.ErrInvalid
+		return "", os.ErrInvalid
 	}
 	if err := refuseNotListable(abs); err != nil {
 		vtui.DebugLog("VFS: SetPath(%q) FAILED: directory cannot be listed: %v", abs, err)
-		return err
+		return "", err
 	}
+	return abs, nil
+}
+
+// NeedsElevation reports whether calling SetPath(path) would have to consult
+// the sudo helper to resolve path, and could therefore block waiting for its
+// dispatcher. It never mutates v and never calls the sudo helper itself.
+//
+// f4#1411: SudoClient.Connect can block for minutes waiting on a slow PAM
+// prompt (e.g. a fingerprint reader), and f4 has a single cooperative UI
+// goroutine, so calling SetPath synchronously from it froze the whole UI
+// whenever Enter was pressed on a directory that needs elevation. A caller
+// on the UI goroutine checks this first (it only ever does a plain, fast
+// os.Stat, so it is itself safe to call synchronously) and, if true, calls
+// ResolveElevated on a background goroutine instead, applying the result via
+// CommitPath back on the UI goroutine.
+func (v *OSVFS) NeedsElevation(path string) bool {
+	_, _, err := v.resolveAndStat(path)
+	return err != nil && os.IsPermission(err) && globalSudoClient.IsAvailable()
+}
+
+// ResolveElevated is resolvePathWithElevation exported for a caller that
+// runs it off the UI goroutine after NeedsElevation reported true. It does
+// not mutate v; the caller applies the returned path with CommitPath.
+func (v *OSVFS) ResolveElevated(path string) (string, error) {
+	return v.resolvePathWithElevation(path)
+}
+
+// CommitPath sets the current path to an already-resolved absolute
+// directory, without stating or validating it again. It exists so a caller
+// that resolved a path off the UI goroutine via ResolveElevated (f4#1411)
+// can apply the result on the UI goroutine — the only place mutating v is
+// safe — without repeating (and potentially re-blocking on) the resolution.
+func (v *OSVFS) CommitPath(abs string) {
 	vtui.DebugLog("VFS: Path changed to %q", abs)
 	v.currentPath = abs
-	return nil
 }
 
 func (v *OSVFS) ReadDir(ctx context.Context, path string, onChunk func([]VFSItem)) error {
@@ -196,15 +248,20 @@ func (v *OSVFS) ReadDir(ctx context.Context, path string, onChunk func([]VFSItem
 			entryPath := hostpath.Join(dirPath, e.Name())
 			item := VFSItem{
 				KnownMetadata: MetadataExplicit | MetadataHidden,
-				Name:          e.Name(),
-				Size:          size,
-				SizeKnown:     info != nil,
-				IsDir:         isDir,
-				IsSymlink:     isSymlink,
-				ReparseTag:    readReparseTag(entryPath, info),
-				MTime:         mtime,
-				IsExecutable:  isExec,
-				IsHidden:      isHidden(entryPath, e.Name(), info),
+				// e.Name() is the raw byte string the OS handed back, which
+				// on Unix is not guaranteed to be valid UTF-8. Mapping it
+				// here (see pua.go) keeps every byte while making Name safe
+				// to sort, persist as JSON and display; prepareOSPath maps
+				// it back before any syscall that needs the real name.
+				Name:         decodeUTF8OrMap([]byte(e.Name())),
+				Size:         size,
+				SizeKnown:    info != nil,
+				IsDir:        isDir,
+				IsSymlink:    isSymlink,
+				ReparseTag:   readReparseTag(entryPath, info),
+				MTime:        mtime,
+				IsExecutable: isExec,
+				IsHidden:     isHidden(entryPath, e.Name(), info),
 			}
 			if info != nil {
 				item.UnixMode = uint32(info.Mode().Perm())
@@ -274,16 +331,17 @@ func (v *OSVFS) Stat(ctx context.Context, path string) (VFSItem, error) {
 
 	item := VFSItem{
 		KnownMetadata: MetadataExplicit | MetadataPermissions | MetadataExecutable | MetadataHidden | MetadataMTime,
-		Name:          info.Name(),
-		Size:          info.Size(),
-		SizeKnown:     true,
-		IsDir:         info.IsDir(),
-		IsSymlink:     isSymlink,
-		ReparseTag:    readReparseTag(path, linkInfo),
-		MTime:         info.ModTime(),
-		UnixMode:      uint32(info.Mode().Perm()),
-		IsExecutable:  info.Mode().Perm()&0111 != 0,
-		IsHidden:      isHidden(path, info.Name(), info),
+		// See the comment on the same mapping in ReadDir.
+		Name:         decodeUTF8OrMap([]byte(info.Name())),
+		Size:         info.Size(),
+		SizeKnown:    true,
+		IsDir:        info.IsDir(),
+		IsSymlink:    isSymlink,
+		ReparseTag:   readReparseTag(path, linkInfo),
+		MTime:        info.ModTime(),
+		UnixMode:     uint32(info.Mode().Perm()),
+		IsExecutable: info.Mode().Perm()&0111 != 0,
+		IsHidden:     isHidden(path, info.Name(), info),
 	}
 
 	// Platform specific time extraction
@@ -324,16 +382,17 @@ func (v *OSVFS) Lstat(ctx context.Context, path string) (VFSItem, error) {
 
 	item := VFSItem{
 		KnownMetadata: MetadataExplicit | MetadataPermissions | MetadataExecutable | MetadataHidden | MetadataMTime,
-		Name:          info.Name(),
-		Size:          info.Size(),
-		SizeKnown:     true,
-		IsDir:         isDir,
-		IsSymlink:     isSymlink,
-		ReparseTag:    readReparseTag(absPath, info),
-		MTime:         info.ModTime(),
-		UnixMode:      uint32(info.Mode().Perm()),
-		IsExecutable:  info.Mode().Perm()&0111 != 0,
-		IsHidden:      isHidden(path, info.Name(), info),
+		// See the comment on the same mapping in ReadDir.
+		Name:         decodeUTF8OrMap([]byte(info.Name())),
+		Size:         info.Size(),
+		SizeKnown:    true,
+		IsDir:        isDir,
+		IsSymlink:    isSymlink,
+		ReparseTag:   readReparseTag(absPath, info),
+		MTime:        info.ModTime(),
+		UnixMode:     uint32(info.Mode().Perm()),
+		IsExecutable: info.Mode().Perm()&0111 != 0,
+		IsHidden:     isHidden(path, info.Name(), info),
 	}
 
 	fillPlatformTimes(&item, info)
@@ -596,6 +655,10 @@ func (v *OSVFS) Open(ctx context.Context, path string) (ReadAtCloser, error) {
 		}
 	}
 	if err != nil {
+		if os.IsPermission(err) && !ElevationAllowed(ctx) {
+			vtui.DebugLog("VFS: Permission denied for Open(%q); the caller ruled out sudo", path)
+			return nil, err
+		}
 		if os.IsPermission(err) && globalSudoClient.IsAvailable() {
 			vtui.DebugLog("VFS: Permission denied for Open(%q), attempting sudo...", path)
 			sudoF, sudoErr := globalSudoClient.Open(prepareOSPath(path), os.O_RDONLY, 0)
@@ -760,6 +823,13 @@ func resolveReparseCandidates(abs string) []string {
 // prepareOSPath adds the \\?\ prefix on Windows to prevent the Win32 API
 // from automatically stripping trailing dots and spaces from file names.
 func prepareOSPath(p string) string {
+	// Reverse decodeUTF8OrMap's mapping (pua.go) on every path component
+	// before it reaches hostfs: this is the one choke point almost every
+	// OSVFS method already routes its path through, so it is where a
+	// PUA-mapped VFSItem.Name -- built back into a path via Join -- turns
+	// back into the original, possibly non-UTF-8, bytes the real syscall
+	// needs. A no-op on any path that was never mapped.
+	p = decodeMappedPathSegments(p)
 	if runtime.GOOS != "windows" {
 		return p
 	}
@@ -811,7 +881,15 @@ func (v *OSVFS) Readlink(ctx context.Context, path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return hostfs.Readlink(prepareOSPath(abs))
+	raw, err := hostfs.Readlink(prepareOSPath(abs))
+	if err != nil {
+		return "", err
+	}
+	// The target came straight from the OS and, like a directory entry's
+	// name, is not guaranteed to be valid UTF-8; map it the same way so it
+	// survives whatever the caller does with it (display it, or hand it
+	// back to Symlink to recreate the link elsewhere).
+	return decodeUTF8OrMap([]byte(raw)), nil
 }
 
 func (v *OSVFS) Symlink(ctx context.Context, target, linkPath string) error {
@@ -822,6 +900,13 @@ func (v *OSVFS) Symlink(ctx context.Context, target, linkPath string) error {
 	if err != nil {
 		return err
 	}
+	// target is link content, not necessarily resolved through this VFS
+	// (it may be relative, or point outside any tree f4 has open), but it
+	// can still carry a mapped mark -- e.g. when it is the mapped name
+	// Readlink returned. decodeMappedPathSegments only touches path
+	// components that actually start with the mark, so it is a no-op on
+	// ordinary target text.
+	target = decodeMappedPathSegments(target)
 	err = hostfs.Symlink(target, prepareOSPath(abs))
 	if err != nil && os.IsPermission(err) && globalSudoClient.IsAvailable() {
 		vtui.DebugLog("VFS: Permission denied for Symlink(%q), attempting sudo...", linkPath)
@@ -875,5 +960,9 @@ func (v *OSVFS) Junction(ctx context.Context, target, linkPath string) error {
 	if err != nil {
 		return err
 	}
-	return hostfs.Symlink(absTarget, prepareOSPath(absLink))
+	// absTarget deliberately skips the rest of prepareOSPath here, same as
+	// it already did before this change: only the PUA-mapping reversal is
+	// wanted, not the Windows \\?\ prefixing that the rest of prepareOSPath
+	// would add and that junction targets are not known to need.
+	return hostfs.Symlink(decodeMappedPathSegments(absTarget), prepareOSPath(absLink))
 }

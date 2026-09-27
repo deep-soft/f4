@@ -39,6 +39,18 @@ func GetSudoClient() *SudoClient {
 	return globalSudoClient
 }
 
+// SetSudoClientForTest replaces the global SudoClient and returns the
+// previous one, so a test outside this package can make IsAvailable()
+// report true (a bare &SudoClient{} answers it without a real dispatcher,
+// since IsAvailable only checks that the pointer is non-nil) and restore
+// whatever was there before in a t.Cleanup, the same way this package's own
+// tests swap globalSudoClient directly.
+func SetSudoClientForTest(c *SudoClient) *SudoClient {
+	old := globalSudoClient
+	globalSudoClient = c
+	return old
+}
+
 // IsAvailable checks if the SudoClient has been initialized.
 func (c *SudoClient) IsAvailable() bool {
 	res := c != nil && sudoClientSupported()
@@ -359,6 +371,13 @@ func (c *SudoClient) RenameNoReplace(oldPath, newPath string) error {
 
 func (c *SudoClient) SetAttributes(path string, item VFSItem) error {
 	_, _, err := c.SendRequest(SudoRequest{Cmd: CmdSetAttributes, Path: path, Item: item})
+	return err
+}
+
+// Unmount asks the elevated dispatcher to unmount mountPoint (f4#415), for
+// when UnmountDevice's unprivileged attempts were refused.
+func (c *SudoClient) Unmount(mountPoint string) error {
+	_, _, err := c.SendRequest(SudoRequest{Cmd: CmdUnmount, Path: mountPoint})
 	return err
 }
 

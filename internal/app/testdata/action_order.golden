@@ -58,6 +58,7 @@ Panel.FoldersHistory
 Panel.ViewerEditorHistory
 History.ImportFar2l
 History.ImportFar2lFolders
+History.ImportShell
 Settings.ImportFar2l
 Panel.GoParent
 Panel.GoRoot
@@ -74,6 +75,7 @@ Panel.CopySelectedNames
 Panel.CopySelectedPaths
 Panel.CopySelectedRealPaths
 Panel.SortUseGroups
+Panel.SortNumeric
 Panel.SortMenu
 Panel.GroupMenu
 Panel.GroupByNone
@@ -183,6 +185,7 @@ Editor.MoveLineDown
 Editor.Base64Menu
 Editor.Base64Encode
 Editor.Base64Decode
+Editor.CalculateExpression
 Editor.SortLines
 Editor.ToggleOvertype
 Editor.Search
@@ -213,6 +216,7 @@ Editor.ColorerUpdateHighlighting
 Editor.ColorerReloadBase
 Viewer.SwitchToEditor
 Viewer.Reload
+Viewer.ToggleHighlighting
 Viewer.Quit
 Viewer.WrapMode
 Viewer.HexMode
@@ -229,6 +233,7 @@ Panel.MountRW
 Panel.MountList
 App.Spreadsheet
 App.SQLite
+App.ProcList
 Panel.Left.ViewBrief
 Panel.Left.ViewMedium
 Panel.Left.ViewDetailed
@@ -239,6 +244,7 @@ Panel.Left.SortByTime
 Panel.Left.SortBySize
 Panel.Left.SortUnsorted
 Panel.Left.SortUseGroups
+Panel.Left.SortNumeric
 Panel.Left.GroupMenu
 AI.Left.ViewContext
 AI.Left.ViewChat
@@ -254,6 +260,7 @@ Panel.Right.SortByTime
 Panel.Right.SortBySize
 Panel.Right.SortUnsorted
 Panel.Right.SortUseGroups
+Panel.Right.SortNumeric
 Panel.Right.GroupMenu
 AI.Right.ViewContext
 AI.Right.ViewChat

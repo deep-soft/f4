@@ -22,6 +22,7 @@ import (
 	"github.com/unxed/f4/internal/history"
 	"github.com/unxed/f4/internal/i18n"
 	"github.com/unxed/f4/internal/ini"
+	"github.com/unxed/f4/internal/install"
 	"github.com/unxed/f4/internal/keymap"
 	"github.com/unxed/f4/internal/macro"
 	"github.com/unxed/f4/internal/plughost"
@@ -331,6 +332,7 @@ func sudoStartupMode(args []string, askpassParent bool) (dispatcher string, askp
 // deviation recorded for Task 36.
 func Main() {
 	vtui.AppName = "f4"
+	setProcessName()
 	// Before anything asks where the configuration lives: internal/config is a
 	// layer-0 leaf and cannot reach internal/update for the answer.
 	config.Executable = update.Executable
@@ -435,9 +437,11 @@ func Main() {
 				_, _ = fmt.Fprintf(os.Stdout, "[f4] Crash report saved to: %s\n", crashPath)
 			}
 			vtui.CleanupStderrLog()
+			cleanupWineStderrLog()
 			os.Exit(2)
 		}
 		vtui.CleanupStderrLog()
+		cleanupWineStderrLog()
 	}()
 	// Defer disk logging to prevent launcher processes from polluting rotation queue.
 	// Logging will be enabled in InitCore() for workers and standalone sessions.
@@ -462,6 +466,8 @@ func Main() {
 	var dumpScreenAfter float64
 	var updateRequested bool
 	var updateChannelArg string
+	var installRequested bool
+	var installYes bool
 
 	exeName := filepath.Base(absExecPath)
 	if strings.Contains(strings.ToLower(exeName), "gui") {
@@ -495,6 +501,10 @@ func Main() {
 				updateChannelArg = os.Args[i+1]
 				i++
 			}
+		case "--install", "--self-install":
+			installRequested = true
+		case "--yes":
+			installYes = true
 		case "-gui", "--gui":
 			guiMode = true
 			startupChoiceGiven = true
@@ -669,6 +679,14 @@ The following switches may be used in the command line:
                          "auto" ignores the configured default for this run
  --input [InputMode]    Defines the preferred vtinput parser method;
                          [InputMode] values: "", "ansi", "ConPTY"
+ --install, --self-install [--yes]
+                         Copy this executable into ~/.local/bin (falling back
+                         to ~/bin), then exit; if that directory is not on
+                         PATH yet, offers to add it to your shell's profile
+                         (bash, zsh or fish, detected from $SHELL) after
+                         confirming, or prints the exact line to add by hand
+                         for another shell; --yes adds the line without
+                         asking. Unix shells only; not available on Windows
  --log [logfile]        If =1 or =true uses profile logs/debug.log,
                          otherwise logfile
  --new-plugin [pluginName]
@@ -710,6 +728,12 @@ see in vtinput project: https://github.com/unxed/vtinput
 	// purpose, this run never touched the session.
 	if updateRequested {
 		os.Exit(update.RunCLI(updateChannelArg, updateSettings(), currentBuild(), applyUpdateSettings))
+	}
+
+	// Installing, like updating, is a command rather than a way to start the
+	// file manager: no panels and no session come up here either.
+	if installRequested {
+		os.Exit(install.RunCLI(absExecPath, install.Options{AutoConfirm: installYes}))
 	}
 
 	for _, arg := range os.Args {
@@ -787,6 +811,7 @@ see in vtinput project: https://github.com/unxed/vtinput
 	}
 
 	if ttyMode {
+		redirectConsoleWineStderr()
 		terminal.ManageSessions()
 		return
 	}
@@ -811,6 +836,7 @@ see in vtinput project: https://github.com/unxed/vtinput
 	}
 
 	vtui.DebugLog("MAIN: Falling back to console mode")
+	redirectConsoleWineStderr()
 	terminal.ManageSessions()
 }
 
@@ -839,6 +865,12 @@ func runGuiBackend(backend string, fromConfig bool) error {
 }
 
 func shouldTryGui() bool {
+	if liteBuild {
+		// A lite build has no GUI backend to try (internal/gui/run_lite.go
+		// makes gui.RunGui always fail); go straight to console mode instead
+		// of attempting one and hard-failing when a display happens to be set.
+		return false
+	}
 	if runtime.GOOS == "windows" {
 		// Windows ships separate binaries for console (f4.exe) and GUI
 		// (f4-gui.exe). GUI mode is not auto-detected; it must be requested
@@ -1067,6 +1099,12 @@ func setupUI(firstRunStyle func() (string, bool)) {
 	panel.RunAction = RunAction
 	panel.BuildMenuBarItems = BuildMenuBarItems
 	panel.SaveSession = SaveSession
+	panel.GetMenuContentSignal = func() panel.MenuContentSignalValue {
+		return panel.MenuContentSignalValue{
+			PluginCommandGeneration: plughost.PluginCommandRegistryGeneration(),
+			AIPatchPresent:          aiSession().LastPatch() != nil,
+		}
+	}
 	panel.OpenEditor = actionOpenEditor
 	panel.OpenViewer = actionOpenViewer
 	panel.OpenViewerInternal = openViewerInternal
@@ -1230,8 +1268,13 @@ func setupUI(firstRunStyle func() (string, bool)) {
 	// overlay rows.
 	consoleOverlayOwnedScreen := true
 	// Help's hint, query and match highlights belong to the Help window, so
-	// they are painted with it, in stack order (#378).
-	vtui.FrameManager.AfterFrameShow = dialog.RenderHelpFrame
+	// they are painted with it, in stack order (#378). The optional dialog
+	// outer border (#1399) chains after it for the same reason: each frame
+	// decoration belongs with the frame it decorates, painted right after it.
+	vtui.FrameManager.AfterFrameShow = func(scr *vtui.ScreenBuf, frame vtui.Frame) {
+		dialog.RenderHelpFrame(scr, frame)
+		RenderDialogOuterBorder(scr, frame)
+	}
 	vtui.FrameManager.OnRender = func(scr *vtui.ScreenBuf) {
 		if config.App.WorkspaceTabNumbering == config.WorkspaceTabNumbersOrder {
 			panel.RenumberWorkspaceScreens()
@@ -1344,6 +1387,7 @@ func LoadSession() {
 	_, _ = fmt.Sscanf(ini.GetString("Panel/Left", "SortMode", "0"), "%d", &panel.LastLeftSortMode)
 	panel.LastLeftSortRev = ini.GetString("Panel/Left", "SortReverse", "0") == "1"
 	panel.LastLeftSortGroups = ini.GetString("Panel/Left", "UseSortGroups", "0") == "1"
+	panel.LastLeftSortNumeric = ini.GetString("Panel/Left", "SortNumeric", "0") == "1"
 	if _, err := fmt.Sscanf(ini.GetString("Panel/Left", "GroupBy", "0"), "%d", &panel.LastLeftGroupBy); err != nil {
 		panel.LastLeftGroupBy = panel.GroupNone
 	}
@@ -1358,6 +1402,7 @@ func LoadSession() {
 	_, _ = fmt.Sscanf(ini.GetString("Panel/Right", "SortMode", "0"), "%d", &panel.LastRightSortMode)
 	panel.LastRightSortRev = ini.GetString("Panel/Right", "SortReverse", "0") == "1"
 	panel.LastRightSortGroups = ini.GetString("Panel/Right", "UseSortGroups", "0") == "1"
+	panel.LastRightSortNumeric = ini.GetString("Panel/Right", "SortNumeric", "0") == "1"
 	if _, err := fmt.Sscanf(ini.GetString("Panel/Right", "GroupBy", "0"), "%d", &panel.LastRightGroupBy); err != nil {
 		panel.LastRightGroupBy = panel.GroupNone
 	}
@@ -1555,6 +1600,7 @@ func saveSessionFileError(path string, savePanelSettings, saveCurrentPanel bool)
 	fmt.Fprintf(&sb, "SortMode = %d\n", panel.LastLeftSortMode)
 	fmt.Fprintf(&sb, "SortReverse = %d\n", map[bool]int{true: 1, false: 0}[panel.LastLeftSortRev])
 	fmt.Fprintf(&sb, "UseSortGroups = %d\n", map[bool]int{true: 1, false: 0}[panel.LastLeftSortGroups])
+	fmt.Fprintf(&sb, "SortNumeric = %d\n", map[bool]int{true: 1, false: 0}[panel.LastLeftSortNumeric])
 	fmt.Fprintf(&sb, "GroupBy = %d\nGroupReverse = %d\nGroupFoldersSeparately = %d\n", panel.LastLeftGroupBy, map[bool]int{true: 1}[panel.LastLeftGroupReverse], map[bool]int{true: 1}[panel.LastLeftGroupFoldersSeparately])
 
 	sb.WriteString("\n[Panel/Right]\n")
@@ -1564,6 +1610,7 @@ func saveSessionFileError(path string, savePanelSettings, saveCurrentPanel bool)
 	fmt.Fprintf(&sb, "SortMode = %d\n", panel.LastRightSortMode)
 	fmt.Fprintf(&sb, "SortReverse = %d\n", map[bool]int{true: 1, false: 0}[panel.LastRightSortRev])
 	fmt.Fprintf(&sb, "UseSortGroups = %d\n", map[bool]int{true: 1, false: 0}[panel.LastRightSortGroups])
+	fmt.Fprintf(&sb, "SortNumeric = %d\n", map[bool]int{true: 1, false: 0}[panel.LastRightSortNumeric])
 	fmt.Fprintf(&sb, "GroupBy = %d\nGroupReverse = %d\nGroupFoldersSeparately = %d\n", panel.LastRightGroupBy, map[bool]int{true: 1}[panel.LastRightGroupReverse], map[bool]int{true: 1}[panel.LastRightGroupFoldersSeparately])
 	panel.WriteWorkspaceSessions(&sb, panel.LastWorkspaceSessions, panel.LastActiveWorkspace)
 

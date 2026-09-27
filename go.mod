@@ -3,23 +3,13 @@ module github.com/unxed/f4
 go 1.26.6
 
 require (
-	github.com/Masterminds/semver v1.5.0
 	github.com/abadojack/whatlanggo v1.0.1
 	github.com/alecthomas/chroma/v2 v2.15.0
-	github.com/aws/aws-sdk-go-v2 v1.43.7
-	github.com/aws/aws-sdk-go-v2/config v1.32.38
-	github.com/aws/aws-sdk-go-v2/credentials v1.19.37
-	github.com/aws/aws-sdk-go-v2/feature/s3/manager v1.22.42
-	github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.3.15
-	github.com/aws/aws-sdk-go-v2/service/s3 v1.107.3
-	github.com/aws/smithy-go v1.27.8
 	github.com/charlievieth/strcase v0.0.6
 	github.com/coregx/coregex v0.12.19
-	github.com/danielpaulus/go-ios v1.2.2-0.20260805152531-ebec9a0b076c
 	github.com/ebitengine/oto/v3 v3.5.0-alpha.9.0.20260810052149-c311bfa6e535
 	github.com/ebitengine/purego v0.11.0-alpha.8
 	github.com/go-webgpu/goffi v0.6.3
-	github.com/google/uuid v1.6.0
 	github.com/hajimehoshi/go-mp3 v0.3.4
 	github.com/hanwen/go-fuse/v2 v2.11.0
 	github.com/jezek/xgb v1.3.1
@@ -31,35 +21,59 @@ require (
 	github.com/mholt/archives v0.1.5
 	github.com/pkg/sftp v1.13.6
 	github.com/tetratelabs/wazero v1.12.0
-	github.com/unxed/archives v0.1.2
-	github.com/unxed/colorer4go v0.1.23
+	github.com/unxed/archives v0.1.3
+	github.com/unxed/colorer4go v0.1.24
 	github.com/unxed/ffibridge v0.1.5
 	github.com/unxed/go2xp v0.0.0-20260918000857-00a22a520369
 	github.com/unxed/id3-go v0.1.2
 	github.com/unxed/libwinescape v0.2.1
 	github.com/unxed/localecp v0.1.6
-	github.com/unxed/sevenzip v0.1.6
-	github.com/unxed/tar v0.1.134
+	github.com/unxed/sevenzip v0.1.7
+	github.com/unxed/tar v0.1.137
 	github.com/unxed/vtinput v0.1.8
-	github.com/unxed/vtui v0.1.360
-	github.com/unxed/zip v0.1.142
-	github.com/unxed/zipper v0.1.173
+	github.com/unxed/vtui v0.1.367
+	github.com/unxed/zip v0.1.143
+	github.com/unxed/zipper v0.1.176
 	github.com/vmihailenco/msgpack/v5 v5.4.1
 	github.com/woozymasta/png v1.2.0
 	github.com/yuin/gopher-lua v1.1.1
-	github.com/zalando/go-keyring v0.2.8
 	github.com/zzl/go-win32api/v2 v2.1.0
 	golang.org/x/arch v0.30.0
 	golang.org/x/crypto v0.56.0
 	golang.org/x/image v0.45.0
 	golang.org/x/net v0.58.0
-	golang.org/x/oauth2 v0.36.0
 	golang.org/x/sys v0.47.0
 	golang.org/x/term v0.45.0
 	golang.org/x/text v0.41.0
-	google.golang.org/api v0.264.0
 	gopkg.in/yaml.v3 v3.0.1
 )
+
+// f4#1178 part 1: aws-sdk-go-v2 (+ its config/credentials/feature/service
+// submodules), aws/smithy-go, zalando/go-keyring, google.golang.org/api and
+// golang.org/x/oauth2 were direct requires only for plugins/cloudfox, which
+// is now its own module (plugins/cloudfox/go.mod) and no longer part of
+// this build. The indirect require block below still lists some of their
+// own transitive dependencies (cloud.google.com/go/auth, the
+// go.opentelemetry.io/* set, google.golang.org/grpc, ...); nothing in this
+// module imports them any more, so they compile into nothing, but a
+// `go mod tidy` pass (in CI, not locally -- see build-cloudfox-plugin in
+// .github/workflows/build.yml) is expected follow-up to prune the now-stale
+// entries rather than something this PR hand-edited blind.
+
+// f4#1178 iOS plugin, part 1 of 4: github.com/danielpaulus/go-ios,
+// github.com/Masterminds/semver (a go-ios dependency) and github.com/google/uuid
+// (used by plugins/ios/internal/corefileservice) were direct requires only
+// for plugins/ios, which is now its own module (plugins/ios/go.mod) and no
+// longer part of this build, in either the full or the lite build. go-ios's
+// own, fully separate dependency chain -- gvisor.dev/gvisor, quic-go,
+// vishvananda/netlink+netns, songgao/water, miekg/dns, grandcat/zeroconf,
+// howett.net/plist, go.mozilla.org/pkcs7, software.sslmate.com/src/go-pkcs12,
+// golang.zx2c4.com/wintun -- is still listed below as (now stale) indirect
+// version pins for the same reason the cloudfox-era entries above are: a
+// `go mod tidy` pass (in CI, not locally -- see build-ios-plugin in
+// .github/workflows/build.yml) is expected follow-up to prune them, and
+// cmd/f4/ios_deps_test.go is the mechanical proof that nothing in this
+// module imports them any more.
 
 require (
 	cloud.google.com/go/auth v0.18.2 // indirect
@@ -86,6 +100,7 @@ require (
 	github.com/go-logr/logr v1.4.3 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/godbus/dbus/v5 v5.2.2 // indirect
+	github.com/google/flatbuffers v25.12.19+incompatible // indirect
 	github.com/google/s2a-go v0.1.9 // indirect
 	github.com/googleapis/enterprise-certificate-proxy v0.3.11 // indirect
 	github.com/googleapis/gax-go/v2 v2.17.0 // indirect
@@ -159,7 +174,7 @@ require (
 	github.com/unxed/par2 v0.1.3 // indirect
 	github.com/unxed/winkeys v0.1.1
 	github.com/unxed/xkb-go v0.1.8 // indirect
-	github.com/unxed/xz v0.1.46 // indirect
+	github.com/unxed/xz v0.1.47 // indirect
 	github.com/unxed/zipcharset v0.1.5 // indirect
 	github.com/unxed/zlib4go v0.1.16 // indirect
 	github.com/vishvananda/netlink v1.3.1 // indirect

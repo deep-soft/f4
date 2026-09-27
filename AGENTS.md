@@ -62,6 +62,7 @@ internal/        # everything the application is, in layers
   ttyx/          #     tty extensions
   unpack/        #     archive extraction
   wincon/        #     Windows console
+  winex11drag/   #     #566 steps 1-2: f4's X11 window, an X connection from Wine (unwired)
   hideconsole/   #     a vendored fork, console hiding on Windows
   testutil/      #   test scaffolding shared across packages; _test.go use only
   paneltest/     #   the same, for helpers that need a panels frame
@@ -92,6 +93,7 @@ artifacts/       # build artifacts
 | `internal/app/actions_table.go`, `internal/action/registry.go` | Action definitions and dispatch |
 | `embedded.go` | Assets embedded into the binary |
 | `go.mod` | Module `github.com/unxed/f4`, Go 1.26.6, dependency set |
+| `flake.nix`, `flake.lock` | Nix package, overlay and dev shell |
 | `f4.example.ini` | Reference configuration file |
 | `highlight.ini` | Syntax highlighting configuration |
 | `.golangci.yml`, `.golangci-strict.yml` | Lint configuration |

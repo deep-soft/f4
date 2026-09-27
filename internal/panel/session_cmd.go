@@ -122,6 +122,25 @@ func childHoldsTerminal(children []terminal.ChildProcess) bool {
 	return false
 }
 
+// heldByChild reports whether one of the shell's children still holds the
+// terminal, folding in the same batch exception the caller needs: in batch
+// mode a nested cmd.exe child is not "the shell now" -- the batch file will
+// continue after it exits, so the terminal is still held.
+func heldByChild(children []terminal.ChildProcess, inBatch bool) bool {
+	if childHoldsTerminal(children) {
+		return true
+	}
+	if !inBatch {
+		return false
+	}
+	for _, c := range children {
+		if !c.GUI && strings.ToLower(c.Name) == "cmd.exe" {
+			return true
+		}
+	}
+	return false
+}
+
 // promptShaped reports whether text is what cmd's $P$G leaves in front of the
 // cursor: a path with a drive, then ">". A batch line echo has the command
 // text after the ">", a `set /p` prompt has no drive, and program output that
@@ -187,6 +206,39 @@ func (s *cmdShellSession) close() {
 		s.timer.Stop()
 	}
 	s.mu.Unlock()
+}
+
+// childOwnsCommandMarks reports whether an OSC 133 C or D that just crossed
+// the local shell's output belongs to a console program running inside the
+// shell rather than to the shell. cmd.exe under the PROMPT f4 gives it prints
+// A and B only, and completion of a typed line is this session's to decide
+// from B. A console child that speaks shell integration itself prints its own
+// C and D, though: Far Manager 3 wraps every command run from its command
+// line in D, A, B, C ... D (#1376). Taken for cmd's, Far's first D ended the
+// line that started Far, and f4's panels and hotkeys came back over a Far
+// that was still running.
+//
+// It runs on the goroutine that parses the terminal output.
+func (s *cmdShellSession) childOwnsCommandMarks() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	closed, inBatch := s.Closed, s.inBatch
+	s.mu.Unlock()
+	if closed {
+		return false
+	}
+	inspector, ok := s.Pf.localPTY().(childInspector)
+	if !ok {
+		return false
+	}
+	children := inspector.ChildProcesses()
+	if !heldByChild(children, inBatch) {
+		return false
+	}
+	vtui.DebugLog("CMD_SESSION: OSC 133 C/D printed by child %v, not by the shell; ignored", children)
+	return true
 }
 
 // handleMark runs on the terminal.PTY goroutine for every OSC 133 mark of the local
@@ -283,24 +335,47 @@ func (s *cmdShellSession) settle(seq uint64) {
 			return
 		}
 
+		// children is captured here so it can be logged below whichever way
+		// this comes out (held, or falling through to settled/release):
+		// f4#1376's residual "cls inside Far still drops to f4" report has no
+		// confirmed root cause yet (three earlier rounds, PRs
+		// #1451/#1495/#1498, each fixed a real but distinct bug in this file,
+		// and the report still reproduces after all three). The remaining
+		// candidate this scan cannot rule out from the code alone is that
+		// ChildProcesses -- a live, uncached, direct-children-only Toolhelp32
+		// scan of the *outer* shell -- momentarily does not list the console
+		// child (Far) at exactly the moment Far spawns its own grandchild (a
+		// console command or program run from inside it). Logging what this
+		// scan actually returned right at the settle/release decision,
+		// instead of only when it holds, is what the next --debug capture of
+		// the report needs: if `children` reads empty on the very call that
+		// releases the wait while Far is still visibly running on screen,
+		// that confirms this function as the source; if it is never empty,
+		// the drop is not coming from here at all.
+		var children []terminal.ChildProcess
 		if inspector, ok := pf.localPTY().(childInspector); ok {
-			children := inspector.ChildProcesses()
-			held := childHoldsTerminal(children)
-			if !held && inBatch {
-				// In batch mode a nested cmd.exe child is not "the
-				// shell now": the batch file will continue after it
-				// exits, so the terminal is still held.
-				for _, c := range children {
-					if !c.GUI && strings.ToLower(c.Name) == "cmd.exe" {
-						held = true
-						break
-					}
-				}
-			}
-			if held {
+			children = inspector.ChildProcesses()
+			if heldByChild(children, inBatch) {
 				vtui.DebugLog("CMD_SESSION: prompt %d held by child %v, rechecking", seq, children)
 				s.mu.Lock()
 				if !s.Closed && seq == s.promptSeq {
+					// Reset the attempt counter for the same reason
+					// rescheduleWhileBusy and retryOrRelease's own veto do:
+					// a console child genuinely holding the terminal is not
+					// "stuck settling", so whatever budget an earlier,
+					// unrelated bit of flicker already spent must not carry
+					// into whatever flicker comes next. Without this, Far
+					// Manager (#1376) sitting at its own idle, prompt-shaped
+					// command line -- unchanged and held for as long as the
+					// user takes before typing anything -- silently freezes
+					// the counter wherever settling into that steady state
+					// left it, so the very next flicker (`cls` redrawing
+					// that same line) can reach retryOrRelease's
+					// bound-exceeded fallback, and therefore have to trust a
+					// single, uncached child-process scan, after only one or
+					// two looks instead of the intended ~cmdPromptMaxAttempts
+					// of them.
+					s.attempts = 0
 					s.timer = time.AfterFunc(cmdPromptRecheckDelay, func() { s.settle(seq) })
 				}
 				s.mu.Unlock()
@@ -308,7 +383,7 @@ func (s *cmdShellSession) settle(seq uint64) {
 			}
 		}
 
-		vtui.DebugLog("CMD_SESSION: prompt %d settled (sent=%d pending=%v)", seq, sentSeq, pending)
+		vtui.DebugLog("CMD_SESSION: prompt %d settled (sent=%d pending=%v children=%v)", seq, sentSeq, pending, children)
 		s.release()
 	})
 }
@@ -333,6 +408,16 @@ func (s *cmdShellSession) rescheduleWhileBusy(seq uint64) {
 // rather than holding matters because a stuck wait leaves pf.executing set,
 // and isPtyBusy reports that as busy, disabling every hotkey gated on a quiet
 // terminal (Esc) while leaving the ungated ones (Ctrl+O) alive.
+//
+// But a console child that is still running is never "stuck settling" --
+// it is simply busy, exactly like the held branch in settle() below, and
+// must get the same veto before the bound gives up on it. Without this, a
+// full-screen program with no alternate screen of its own (Far Manager,
+// #1376) whose own command line happens to look prompt-shaped (a bare
+// "C:\path>") can flicker across a few looks while it repaints -- `cls`
+// clears and redraws that exact line -- and exhausting the retry budget
+// then released the wait and handed the terminal back to f4 while Far was
+// still very much running.
 func (s *cmdShellSession) retryOrRelease(seq uint64) {
 	s.mu.Lock()
 	if s.Closed || seq != s.promptSeq {
@@ -345,8 +430,31 @@ func (s *cmdShellSession) retryOrRelease(seq uint64) {
 		s.mu.Unlock()
 		return
 	}
+	inBatch := s.inBatch
 	s.mu.Unlock()
-	vtui.DebugLog("CMD_SESSION: prompt %d never settled, releasing the wait", seq)
+
+	// children is logged below either way, for the same #1376 diagnostic
+	// reason settle() now logs it at its own settled/release call: the open
+	// question after three earlier fix rounds (#1451/#1495/#1498) is whether
+	// this live, uncached, direct-children-only scan of the outer shell ever
+	// reads empty here while Far is still genuinely running -- which is what
+	// the next --debug capture of the report needs to show.
+	var children []terminal.ChildProcess
+	if inspector, ok := s.Pf.localPTY().(childInspector); ok {
+		children = inspector.ChildProcesses()
+	}
+	if heldByChild(children, inBatch) {
+		vtui.DebugLog("CMD_SESSION: prompt %d flickering but held by a child, rechecking", seq)
+		s.mu.Lock()
+		if !s.Closed && seq == s.promptSeq {
+			s.attempts = 0
+			s.timer = time.AfterFunc(cmdPromptRecheckDelay, func() { s.settle(seq) })
+		}
+		s.mu.Unlock()
+		return
+	}
+
+	vtui.DebugLog("CMD_SESSION: prompt %d never settled, releasing the wait (children=%v)", seq, children)
 	s.release()
 }
 

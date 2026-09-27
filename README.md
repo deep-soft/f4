@@ -19,6 +19,7 @@
 | **NetBSD** | .tar.gz | [amd64](https://github.com/unxed/f4/releases/download/nightly/f4-netbsd-amd64.tar.gz) / [arm64](https://github.com/unxed/f4/releases/download/nightly/f4-netbsd-arm64.tar.gz) |
 | **Illumos** (experimental) | .tar.gz | [amd64](https://github.com/unxed/f4/releases/download/nightly/f4-illumos-amd64.tar.gz) |
 | **Solaris** (experimental) | .tar.gz | [amd64](https://github.com/unxed/f4/releases/download/nightly/f4-solaris-amd64.tar.gz) |
+| **Linux (lite)** ([details](#-lite-build)) | .tar.gz | [amd64](https://github.com/unxed/f4/releases/download/nightly/f4-lite-linux-amd64.tar.gz) / [armv7l](https://github.com/unxed/f4/releases/download/nightly/f4-lite-linux-arm.tar.gz) / [mipsle](https://github.com/unxed/f4/releases/download/nightly/f4-lite-linux-mipsle.tar.gz) |
 
 *These builds are automated and represent the current state of the `main` branch.*
 
@@ -82,7 +83,69 @@ programs cannot be given input there — run those from the console mode.
 Not tested on ReactOS: self-update (`f4 --update`). Not claimed for Windows XP:
 XP lacks a few functions ReactOS has.
 
+### 🛜 Lite build
+
+The lite build targets routers and other embedded/old-weak-hardware devices:
+console/terminal only, no Colorer (Chroma-based syntax highlighting only), no
+Wine-specific code or `libwinescape` dependency, no MP3 player, no
+FUSE-based VFS mounting, and no cloud VFS provider. Archives come back
+through `plugins/multiarc`, which wraps whichever of `tar`, `unzip`,
+`7z`/`7za`/`7zr` and `gzip` the host already has on `PATH` instead of linking
+the regular build's native archive libraries (list and extract only,
+matching far2l's own multiarc plugin's scope) (f4#1178, part 2). Network
+access comes back too, but only as FISH+: `plugins/netfox` keeps its
+connection storage and its "Add/Edit connection" dialog, wired to a dialer
+that shells out to the console `ssh` binary instead of linking
+`golang.org/x/crypto/ssh` — the same "wrap the console tool" story as
+`multiarc` — while `pkg/sftp`, `jlaffaye/ftp` and `kbolino/pageant` (and
+their own FTP/SFTP backends) stay out entirely (f4#1178, part 3). That
+subprocess dialer covers key- and ssh-agent-based auth; password auth, an
+explicit HTTP/SOCKS5 proxy and this build's own host-key handling are not
+supported (its own comment in `plugins/netfox/fish_dialer_lite.go` has the
+detail on why). The built-in spreadsheet (`Ctrl+Alt+S`) keeps working too, but
+saves its native `.f4s` files as plain JSON instead of a SQLite database, so
+this build does not need to link `ncruces/go-sqlite3` (and its embedded wazero
+runtime) just for that one feature (f4#1178's last step; f4#1552). The two
+on-disk formats are not interchangeable — see the "Files" section of
+[docs/SPREADSHEET.md](docs/SPREADSHEET.md) for the trade-off. Everything
+else — panels, editor, viewer, plugins that do not need the above — works the
+same as the regular build. Built with `go build -tags lite`; see
+`internal/plughost`, `internal/gui`, `internal/editor`, `vfs/hostmode`,
+`internal/media`, `internal/fusefs` and `internal/sheet` for where each
+exclusion is implemented.
+
 **The Core:** Creating an experimental, cross-platform TUI (Terminal User Interface) file manager that aims to fully replicate the features, UX, data structures, and rendering logic of `far2l` and Far Manager, but implemented entirely in Go.
+
+### 🧪 Experimental: Redox, GNU Hurd, Haiku
+
+Ports to three more OSes are in progress in [unxed/sandbox](https://github.com/unxed/sandbox),
+built and verified only in that repo's own GitHub Actions (nothing in `unxed/f4` itself
+changes yet). No nightly artifacts for these three are published from `unxed/f4`'s own
+release pipeline, so there is nothing in the table above for them — here are the most
+useful current links instead.
+
+- **[Redox OS](https://github.com/unxed/sandbox/tree/main/f4-redox)** — builds for
+  `GOOS=redox GOARCH=amd64` and runs in the console (panels, F-keys, Help, menu, built-in
+  shell) and over the pure-Go X11 backend, verified by
+  [`f4-redox.yml`](https://github.com/unxed/sandbox/blob/main/.github/workflows/f4-redox.yml).
+  No standalone binary is published yet — see the sandbox README for build steps and
+  screenshots.
+- **[GNU Hurd](https://github.com/unxed/sandbox/tree/main/f4-hurd)** — builds for
+  `GOOS=hurd` and runs in the console and over the pure-Go X11 backend. A prebuilt binary
+  from the last verified run is available at
+  [unxed/debian-hurd `poc/f4/f4.gz`](https://github.com/unxed/debian-hurd/blob/main/poc/f4/f4.gz)
+  (stripped, ~27 MB gzipped) — enthusiasts on Debian GNU/Hurd can try it directly; everyone
+  else, see the sandbox README for how it's built.
+- **[Haiku](https://github.com/unxed/sandbox/tree/main/f4-haiku)** — builds for
+  `GOOS=haiku GOARCH=amd64` and has run in a real Haiku VM (native Terminal, directory
+  navigation, PTY-backed shell commands), verified by
+  [`f4-haiku.yml`](https://github.com/unxed/sandbox/blob/main/.github/workflows/f4-haiku.yml).
+  This one is the least stable of the three right now — check that workflow's recent runs
+  before relying on it. No standalone binary is published yet.
+
+None of these three has reached the point of a maintained, always-current downloadable
+build; treat them as a moving snapshot of in-progress porting work, not a supported release
+channel.
 
 ### Philosophy & Goals
 

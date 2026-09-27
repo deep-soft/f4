@@ -60,24 +60,118 @@ type unixAttributesEdit struct {
 	keepMode uint32
 }
 
-func setUnixAttributesForTargets(ctx context.Context, v vfs.VFS, targets []AttributesTarget, edit unixAttributesEdit) error {
-	for _, target := range targets {
-		item := target.Item
-		if edit.setUid {
-			item.Uid = edit.uid
-		}
-		if edit.setGid {
-			item.Gid = edit.gid
-		}
-		if edit.setMTime {
-			item.MTime = edit.mtime
-		}
-		item.UnixMode = (item.UnixMode & edit.keepMode) | (edit.mode &^ edit.keepMode)
-		if err := v.SetAttributes(ctx, target.Path, item); err != nil {
-			return fmt.Errorf("%s: %w", target.Path, err)
-		}
+// applyUnixAttributesToOne is the single-item primitive: turn edit into the
+// object's new VFSItem and write it. It is the one place edit is applied, so
+// that setUnixAttributesForTargets (top-level selection) and
+// walkUnixAttributesRecursive (f4#1502: recursive Set) do exactly the same
+// thing to every object they reach, including symlinks -- Lchown for the
+// owner, Chmod (which follows the link) for the mode, exactly as a single
+// selected symlink is already handled today via OSVFS.SetAttributes.
+func applyUnixAttributesToOne(ctx context.Context, v vfs.VFS, path string, item vfs.VFSItem, edit unixAttributesEdit) error {
+	if edit.setUid {
+		item.Uid = edit.uid
+	}
+	if edit.setGid {
+		item.Gid = edit.gid
+	}
+	if edit.setMTime {
+		item.MTime = edit.mtime
+	}
+	item.UnixMode = (item.UnixMode & edit.keepMode) | (edit.mode &^ edit.keepMode)
+	if err := v.SetAttributes(ctx, path, item); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
 	}
 	return nil
+}
+
+// setUnixAttributesForTargets applies edit to every selected object and,
+// when recursive is set, to everything a selected real directory contains
+// (f4#1502 -- "Смена владельца/прав не работает рекурсивно"). applied counts
+// every object actually written, selected or descendant, for the caller's
+// completion summary. It stops at the first error, same as before this
+// object had no recursion at all: a multi-object Set has always stopped
+// there, and a recursive one keeps that rather than inventing a
+// continue-past-errors policy for just this one path.
+func setUnixAttributesForTargets(ctx context.Context, v vfs.VFS, targets []AttributesTarget, edit unixAttributesEdit, recursive bool) (applied int, err error) {
+	for _, target := range targets {
+		if err := applyUnixAttributesToOne(ctx, v, target.Path, target.Item, edit); err != nil {
+			return applied, err
+		}
+		applied++
+		// A symlink is a leaf here even when it resolves to a directory --
+		// the same convention f4's own recursive tree walks already use:
+		// OSVFS.Remove's os.RemoveAll only ever removes the link itself,
+		// and vfs.ScanOptions{FollowSymlinkDirs: false} (QuickView) counts
+		// a symlink once instead of walking its target. Recursing through
+		// it here would let a Set on one selected folder reach arbitrary
+		// files outside that folder, and could loop forever on a symlink
+		// that points back into its own tree.
+		if recursive && target.Item.IsDir && !target.Item.IsSymlink {
+			n, walkErr := walkUnixAttributesRecursive(ctx, v, target.Path, edit, 0)
+			applied += n
+			if walkErr != nil {
+				return applied, walkErr
+			}
+		}
+	}
+	return applied, nil
+}
+
+// walkUnixAttributesRecursive applies edit to every entry ReadDir finds
+// under dirPath, recursing into real subdirectories only (see the symlink
+// note on setUnixAttributesForTargets). Each entry is applied through
+// applyUnixAttributesToOne, the very primitive the non-recursive Set already
+// uses, so a permission error partway through the tree gets exactly the
+// same sudo-elevation fallback that OSVFS.SetAttributes already gives a
+// single object (the mechanism #1255/#1261 fixed) -- no separate privilege
+// path for the recursive case.
+func walkUnixAttributesRecursive(ctx context.Context, v vfs.VFS, dirPath string, edit unixAttributesEdit, depth int) (applied int, err error) {
+	if depth > 1000 {
+		return 0, fmt.Errorf("%s: maximum recursion depth exceeded (circular structure?)", dirPath)
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	var items []vfs.VFSItem
+	if err := v.ReadDir(ctx, dirPath, func(chunk []vfs.VFSItem) {
+		items = append(items, chunk...)
+	}); err != nil {
+		return 0, fmt.Errorf("%s: %w", dirPath, err)
+	}
+	for _, item := range items {
+		if item.Name == "" || item.Name == ".." {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return applied, err
+		}
+		childPath := v.Join(dirPath, item.Name)
+		if err := applyUnixAttributesToOne(ctx, v, childPath, item, edit); err != nil {
+			return applied, err
+		}
+		applied++
+		if item.IsDir && !item.IsSymlink {
+			n, err := walkUnixAttributesRecursive(ctx, v, childPath, edit, depth+1)
+			applied += n
+			if err != nil {
+				return applied, err
+			}
+		}
+	}
+	return applied, nil
+}
+
+// targetsIncludeRealDir reports whether the recursive checkbox has anything
+// to do: it is offered only when a real directory (not a symlink, even one
+// that resolves to a directory -- see the symlink note above) is among the
+// selected objects.
+func targetsIncludeRealDir(targets []AttributesTarget) bool {
+	for _, target := range targets {
+		if target.Item.IsDir && !target.Item.IsSymlink {
+			return true
+		}
+	}
+	return false
 }
 
 func ShowSymlinkTargetDialog(refresh func(), v vfs.VFS, path, target string) {
@@ -209,7 +303,13 @@ func setWindowsAttributesForTargets(ctx context.Context, v vfs.VFS, targets []At
 	return nil
 }
 
-// attributesTimeFormat is the format of the dialogs' time fields.
+// attributesTimeFormat is the format of the dialogs' time fields, as a Go
+// reference-time layout (used for both parsing and rendering the current
+// value). It is unfit for showing the user as "the expected format" on a
+// parse error: Go's reference date "02.01.2006 15:04:05" reads as a
+// specific past date/time to anyone who does not know Go's layout
+// convention, not as a pattern to follow (f4#1404) — the error message
+// below uses the localized i18n.Msg("Attributes.MTimeFormatHint") instead.
 const attributesTimeFormat = "02.01.2006 15:04:05"
 
 // attributesSelectionSummary names a multiple selection the way far2l's
@@ -253,6 +353,45 @@ func sharedAttributeText(targets []AttributesTarget, value func(vfs.VFSItem) int
 		}
 	}
 	return name(first)
+}
+
+// sharedAttributeTimeText is sharedAttributeText's counterpart for a
+// time.Time field that is only sometimes known (Created/Accessed/Changed):
+// ok is false when any object in the selection lacks the field at all, so
+// the caller omits the row entirely rather than showing a wrong zero time
+// for part of the selection. When every object has it, the text is the
+// common value, or "(multiple values)" the way owner/group show one.
+func sharedAttributeTimeText(targets []AttributesTarget, value func(vfs.VFSItem) time.Time, known func(vfs.VFSItem) bool) (text string, ok bool) {
+	for _, target := range targets {
+		if !known(target.Item) {
+			return "", false
+		}
+	}
+	first := value(targets[0].Item)
+	for _, target := range targets[1:] {
+		if !value(target.Item).Equal(first) {
+			return i18n.Msg("Attributes.MultipleValues"), true
+		}
+	}
+	return first.Format(attributesTimeFormat), true
+}
+
+// attributesReadOnlyTimeRow builds a label+value row for a time field the
+// dialog only displays (Created/Accessed/Changed): no Edit, no Set-time
+// validation, matching the reporter's explicit read-only ask (f4#1404).
+// leftMargin mirrors whatever margin the dialog's own M-Time/Last-write row
+// uses, so the new rows line up with it (the Unix and Windows-shaped dialogs
+// use different values).
+func attributesReadOnlyTimeRow(dlg *vtui.Window, mainVBox *vtui.VBoxLayout, width, leftMargin int, label, text string) *vtui.HBoxLayout {
+	lbl := vtui.NewText(0, 0, PadLabel(label), vtui.Palette[vtui.ColDialogText])
+	val := vtui.NewText(0, 0, text, vtui.Palette[vtui.ColDialogText])
+	row := vtui.NewHBoxLayout(0, 0, width, 1)
+	row.Add(lbl, vtui.Margins{Left: leftMargin, Right: 1}, vtui.AlignLeft)
+	row.Add(val, vtui.Margins{}, vtui.AlignLeft)
+	dlg.AddItem(lbl)
+	dlg.AddItem(val)
+	mainVBox.Add(row, vtui.Margins{Top: 0}, vtui.AlignFill)
+	return row
 }
 
 func unixOwnerName(uid int) string {
@@ -444,6 +583,33 @@ func ShowAttributesUnixForTargets(refresh func(), v vfs.VFS, targets []Attribute
 		height = 26
 	}
 
+	// Read-only Created/Accessed/Changed rows (f4#1404 follow-up): computed
+	// up front so the dialog's height can grow by exactly the rows that will
+	// actually be shown. A row is omitted entirely, not shown with a zero
+	// time, when any object in the selection lacks that field.
+	createdText, showCreated := sharedAttributeTimeText(targets,
+		func(item vfs.VFSItem) time.Time { return item.BTime },
+		func(item vfs.VFSItem) bool { return item.HasMetadata(vfs.MetadataBTime) })
+	accessedText, showAccessed := sharedAttributeTimeText(targets,
+		func(item vfs.VFSItem) time.Time { return item.ATime },
+		func(item vfs.VFSItem) bool { return item.HasMetadata(vfs.MetadataATime) })
+	changedText, showChanged := sharedAttributeTimeText(targets,
+		func(item vfs.VFSItem) time.Time { return item.CTime },
+		func(item vfs.VFSItem) bool { return item.HasMetadata(vfs.MetadataCTime) })
+	for _, shown := range []bool{showCreated, showAccessed, showChanged} {
+		if shown {
+			height++
+		}
+	}
+
+	// The recursive checkbox (f4#1502) only makes sense, and is only shown,
+	// when a real directory is actually selected -- a selection of plain
+	// files has nothing under it to walk.
+	showRecursive := targetsIncludeRealDir(targets)
+	if showRecursive {
+		height++
+	}
+
 	dlg := vtui.NewCenteredDialog(width, height, i18n.Msg("Attributes.Title"))
 	dlg.ShowClose = true
 
@@ -492,6 +658,17 @@ func ShowAttributesUnixForTargets(refresh func(), v vfs.VFS, targets []Attribute
 	dlg.AddItem(gbPerms)
 	mainVBox.Add(gbPerms, vtui.Margins{Top: 0}, vtui.AlignFill)
 
+	// Recursive checkbox (f4#1502). Opt-in and off by default, the way
+	// Sync.Subdirs/Compare.Recursive ("&Subfolders") are in this codebase's
+	// other apply-to-a-tree dialogs -- a plain checkbox next to the other
+	// options rather than its own group box.
+	var cbRecursive *vtui.Checkbox
+	if showRecursive {
+		cbRecursive = vtui.NewCheckbox(0, 0, i18n.Msg("Attributes.Recursive"), false)
+		dlg.AddItem(cbRecursive)
+		mainVBox.Add(cbRecursive, vtui.Margins{Top: 0}, vtui.AlignLeft)
+	}
+
 	// Time Row. far2l leaves the dates of a multiple selection blank; a blank
 	// field left blank changes nothing.
 	initialMTime := ""
@@ -506,6 +683,21 @@ func ShowAttributesUnixForTargets(refresh func(), v vfs.VFS, targets []Attribute
 	dlg.AddItem(lblTime)
 	dlg.AddItem(editMTime)
 	mainVBox.Add(rowTime, vtui.Margins{Top: 0}, vtui.AlignFill)
+
+	// Read-only Created/Accessed/Changed rows, in that order (f4#1404).
+	// Unlike M-Time these are never editable: Unix has no portable way to
+	// set birth/change time at all, and they exist purely so the reporter's
+	// "creation date, read-only" ask has somewhere to show.
+	var rowCreated, rowAccessed, rowChanged *vtui.HBoxLayout
+	if showCreated {
+		rowCreated = attributesReadOnlyTimeRow(dlg, mainVBox, 66, 2, i18n.Msg("Attributes.Created"), createdText)
+	}
+	if showAccessed {
+		rowAccessed = attributesReadOnlyTimeRow(dlg, mainVBox, 66, 2, i18n.Msg("Attributes.Accessed"), accessedText)
+	}
+	if showChanged {
+		rowChanged = attributesReadOnlyTimeRow(dlg, mainVBox, 66, 2, i18n.Msg("Attributes.Changed"), changedText)
+	}
 
 	// Buttons
 	btnSet := vtui.NewButton(0, 0, i18n.Msg("Attributes.BtnSet"))
@@ -523,6 +715,15 @@ func ShowAttributesUnixForTargets(refresh func(), v vfs.VFS, targets []Attribute
 	// --- ПЕРВЫЙ ПРОХОД: Позиционируем контейнеры в диалоге ---
 	mainVBox.Apply()
 	rowTime.Apply()
+	if rowCreated != nil {
+		rowCreated.Apply()
+	}
+	if rowAccessed != nil {
+		rowAccessed.Apply()
+	}
+	if rowChanged != nil {
+		rowChanged.Apply()
+	}
 	rowBtns.Apply()
 
 	// --- ВТОРОЙ ПРОХОД: Наполняем уже спозиционированные GroupBox ---
@@ -670,11 +871,17 @@ func ShowAttributesUnixForTargets(refresh func(), v vfs.VFS, targets []Attribute
 			edit.gid, edit.setGid = lookupUnixGid(text)
 		}
 		if text := editMTime.GetText(); text != initialMTime {
-			if t, err := time.ParseInLocation(attributesTimeFormat, text, time.Local); err == nil {
-				edit.mtime, edit.setMTime = t, true
+			t, err := time.ParseInLocation(attributesTimeFormat, text, time.Local)
+			if err != nil {
+				// f4 #1404: a garbled date used to be silently dropped —
+				// nothing applied, nothing said why.
+				vtui.ShowMessage(" Error ", fmt.Sprintf(i18n.Msg("Attributes.MTimeInvalidError"), i18n.Msg("Attributes.MTimeFormatHint")), []string{"&Ok"})
+				return
 			}
+			edit.mtime, edit.setMTime = t, true
 		}
 		edit.mode, edit.keepMode = unixModeEdit(editOctal.GetText(), allChecks)
+		recursive := cbRecursive != nil && cbRecursive.State == 1
 		vtui.RunAsync(func(ctx *vtui.TaskContext) {
 			if targetEdited {
 				if err := ReplaceSymlinkTarget(ctx.Context, v, path, newTarget); err != nil {
@@ -684,15 +891,22 @@ func ShowAttributesUnixForTargets(refresh func(), v vfs.VFS, targets []Attribute
 					return
 				}
 			}
-			err := setUnixAttributesForTargets(ctx.Context, v, targets, edit)
+			applied, err := setUnixAttributesForTargets(ctx.Context, v, targets, edit, recursive)
 			ctx.RunOnUI(func() {
 				if err != nil {
 					vtui.ShowMessage(" Error ", err.Error(), []string{"&Ok"})
-				} else {
-					dlg.Close()
-					if refresh != nil {
-						refresh()
-					}
+					return
+				}
+				dlg.Close()
+				if refresh != nil {
+					refresh()
+				}
+				// A recursive Set can silently touch a tree the user cannot
+				// see the size of from the dialog alone; a one-line count
+				// is this ticket's "smaller first cut" instead of a full
+				// progress dialog (f4#1502).
+				if recursive {
+					vtui.ShowMessage(i18n.Msg("Info.Title"), fmt.Sprintf(i18n.Msg("Attributes.RecursiveApplied"), applied), []string{"&Ok"})
 				}
 			})
 		})
@@ -751,6 +965,26 @@ func ShowAttributesWindowsWithPropertiesForTargets(
 	item := targets[0].Item
 	multiple := len(targets) > 1
 	width, height := 60, 22
+
+	// Read-only Created/Accessed rows (f4#1404 follow-up). No "Changed" row
+	// here: Windows has no ctime-shaped "metadata changed" timestamp to show,
+	// unlike Unix. Computed up front so height grows by exactly the rows
+	// that will actually be shown; a row is omitted, not shown with a zero
+	// time, when any object in the selection lacks the field (e.g. Wine
+	// posix mode, whose Ctim is a real Linux ctime with no creation-time
+	// meaning at all, never sets MetadataBTime — see os_vfs_windows.go).
+	createdText, showCreated := sharedAttributeTimeText(targets,
+		func(item vfs.VFSItem) time.Time { return item.BTime },
+		func(item vfs.VFSItem) bool { return item.HasMetadata(vfs.MetadataBTime) })
+	accessedText, showAccessed := sharedAttributeTimeText(targets,
+		func(item vfs.VFSItem) time.Time { return item.ATime },
+		func(item vfs.VFSItem) bool { return item.HasMetadata(vfs.MetadataATime) })
+	for _, shown := range []bool{showCreated, showAccessed} {
+		if shown {
+			height++
+		}
+	}
+
 	dlg := vtui.NewCenteredDialog(width, height, i18n.Msg("Attributes.Title"))
 	dlg.ShowClose = true
 	x, y := dlg.X1, dlg.Y1
@@ -785,6 +1019,14 @@ func ShowAttributesWindowsWithPropertiesForTargets(
 	dlg.AddItem(lblTime)
 	dlg.AddItem(editMTime)
 	mainVBox.Add(rowTime, vtui.Margins{Top: 1}, vtui.AlignFill)
+
+	var rowCreated, rowAccessed *vtui.HBoxLayout
+	if showCreated {
+		rowCreated = attributesReadOnlyTimeRow(dlg, mainVBox, 54, 0, i18n.Msg("Attributes.Created"), createdText)
+	}
+	if showAccessed {
+		rowAccessed = attributesReadOnlyTimeRow(dlg, mainVBox, 54, 0, i18n.Msg("Attributes.Accessed"), accessedText)
+	}
 
 	btnSet := vtui.NewButton(0, 0, i18n.Msg("Attributes.BtnSet"))
 	btnSet.IsDefault = true
@@ -834,6 +1076,12 @@ func ShowAttributesWindowsWithPropertiesForTargets(
 	// Apply first pass
 	mainVBox.Apply()
 	rowTime.Apply()
+	if rowCreated != nil {
+		rowCreated.Apply()
+	}
+	if rowAccessed != nil {
+		rowAccessed.Apply()
+	}
 	rowBtns.Apply()
 
 	// Apply second pass for GroupBox
@@ -867,9 +1115,14 @@ func ShowAttributesWindowsWithPropertiesForTargets(
 	btnSet.OnClick = func() {
 		var edit windowsAttributesEdit
 		if text := editMTime.GetText(); text != initialMTime {
-			if nt, err := time.ParseInLocation(attributesTimeFormat, text, time.Local); err == nil {
-				edit.mtime, edit.setMTime = nt, true
+			nt, err := time.ParseInLocation(attributesTimeFormat, text, time.Local)
+			if err != nil {
+				// f4 #1404: a garbled date used to be silently dropped —
+				// nothing applied, nothing said why.
+				vtui.ShowMessage(" Error ", fmt.Sprintf(i18n.Msg("Attributes.MTimeInvalidError"), i18n.Msg("Attributes.MTimeFormatHint")), []string{"&Ok"})
+				return
 			}
+			edit.mtime, edit.setMTime = nt, true
 		}
 
 		// Real POSIX semantics apply on a genuine Unix build (runtime.GOOS

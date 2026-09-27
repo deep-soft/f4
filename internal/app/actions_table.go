@@ -24,6 +24,7 @@ import (
 	"github.com/unxed/f4/internal/toast"
 	"github.com/unxed/f4/internal/viewer"
 	"github.com/unxed/f4/vfs"
+	"github.com/unxed/f4/vfs/hostmode"
 	"github.com/unxed/vtui"
 )
 
@@ -998,9 +999,16 @@ func init() {
 		Description: "Show viewer and editor history",
 		DescKey:     "Action.Panel.ViewerEditorHistory.Desc",
 		DefaultKeys: []string{"AltF11"},
-		MenuPath:    "Commands",
-		MenuSubPath: "History",
-		Handler:     withPF(func(pf *panel.PanelsFrame) { actionViewerEditorHistory(pf) }),
+		// Reachable from inside the editor/viewer too (#408): same key, same
+		// dialog, resolved through withPF's FindPanelsFrameAnyScreen the way
+		// the editor/viewer already reach their owning panel for other
+		// purposes (e.g. switching back to it). Ctrl+F10/Enter inside the
+		// dialog keep acting on that panel exactly as they do when the
+		// dialog is opened from a panel.
+		DefaultAreas: []string{"Editor", "Viewer"},
+		MenuPath:     "Commands",
+		MenuSubPath:  "History",
+		Handler:      withPF(func(pf *panel.PanelsFrame) { actionViewerEditorHistory(pf) }),
 	})
 	registerAction(action.Action{
 		Name:        "History.ImportFar2l",
@@ -1019,6 +1027,15 @@ func init() {
 		MenuPath:    "Commands",
 		MenuSubPath: "History",
 		Handler:     withPF(func(pf *panel.PanelsFrame) { actionImportFar2lFolderHistory(pf) }),
+	})
+	registerAction(action.Action{
+		Name:        "History.ImportShell",
+		Area:        "Shell",
+		Label:       "Import Shell History",
+		Description: "Import command history from the current shell (bash/zsh)",
+		MenuPath:    "Commands",
+		MenuSubPath: "History",
+		Handler:     withPF(func(pf *panel.PanelsFrame) { actionImportShellHistory(pf) }),
 	})
 	registerAction(action.Action{
 		Name:        "Settings.ImportFar2l",
@@ -1075,7 +1092,14 @@ func init() {
 		Handler: withPF(func(pf *panel.PanelsFrame) {
 			if fsp := pf.GetActivePanel(); fsp != nil {
 				rootPath := "/"
-				if runtime.GOOS == "windows" {
+				// WINE.md §18.6, "Ctrl+\\": posix personality means a real
+				// POSIX root, not a drive letter -- os.PathSeparator on
+				// GOOS=windows is '\\' regardless of personality, and
+				// filepath.VolumeName would answer the wineprefix's own
+				// notion of a drive even for a path that has none in
+				// posix mode. Leave rootPath at "/" there, exactly as on
+				// the Linux build.
+				if runtime.GOOS == "windows" && !hostmode.Posix() {
 					rootPath = string(os.PathSeparator)
 					if _, isOS := fsp.Vfs.(*vfs.OSVFS); isOS {
 						rootPath = filepath.VolumeName(fsp.Vfs.GetPath()) + string(os.PathSeparator)
@@ -1231,21 +1255,30 @@ func init() {
 				terminal.SetF4Clipboard(pf.CmdLine.Edit.GetText())
 				return
 			}
-			if fsp := pf.GetActivePanel(); fsp != nil {
-				idx := fsp.GetCursorIndex()
-				if idx < 0 || idx >= len(fsp.Entries) {
-					return
-				}
-				name := fsp.Entries[idx].Name
-				if name == ".." {
-					// far2l docs: with the cursor on ".." this hotkey
-					// treats it as the name of the current folder.
-					// Mirrors far2l's PointToName(GetCurDir()) branch
-					// in FileList::CopyNames() (FullPathName=false).
-					name = fsp.Vfs.Base(fsp.Vfs.GetPath())
-				}
-				terminal.SetF4Clipboard(name)
+			fsp := pf.GetActivePanel()
+			if fsp == nil {
+				return
 			}
+			// far2l/Far3: with the command line empty, marked files take
+			// priority over the cursor item (f4 #1408) — same names,
+			// newline-joined, as Panel.CopySelectedNames below.
+			if names := fsp.GetMarkedNames(); len(names) > 0 {
+				terminal.SetClipboardAsync(strings.Join(names, "\n"))
+				return
+			}
+			idx := fsp.GetCursorIndex()
+			if idx < 0 || idx >= len(fsp.Entries) {
+				return
+			}
+			name := fsp.Entries[idx].Name
+			if name == ".." {
+				// far2l docs: with the cursor on ".." this hotkey
+				// treats it as the name of the current folder.
+				// Mirrors far2l's PointToName(GetCurDir()) branch
+				// in FileList::CopyNames() (FullPathName=false).
+				name = fsp.Vfs.Base(fsp.Vfs.GetPath())
+			}
+			terminal.SetF4Clipboard(name)
 		}),
 	})
 	registerAction(action.Action{
@@ -1354,6 +1387,23 @@ func init() {
 			return fsp != nil && fsp.UseSortGroups
 		},
 		Handler: withPF(func(pf *panel.PanelsFrame) { vtui.FrameManager.EmitCommand(appcmd.CmSortGroups, nil) }),
+	})
+	registerAction(action.Action{
+		Name:        "Panel.SortNumeric",
+		Area:        "Shell",
+		Label:       "Numeric Sort",
+		LabelKey:    "Menu.SortNumeric",
+		Description: "Sort names by treating digit runs as numbers",
+		DescKey:     "Action.Panel.SortNumeric.Desc",
+		Checked: func() bool {
+			pf := panel.FindPanelsFrameAnyScreen()
+			if pf == nil {
+				return false
+			}
+			fsp := pf.GetActivePanel()
+			return fsp != nil && fsp.SortNumeric
+		},
+		Handler: withPF(func(pf *panel.PanelsFrame) { vtui.FrameManager.EmitCommand(appcmd.CmSortNumeric, nil) }),
 	})
 	registerAction(action.Action{
 		Name:                "Panel.SortMenu",
@@ -1670,6 +1720,7 @@ func init() {
 		Name:        "Panel.Toggle",
 		Area:        "Shell",
 		Label:       "Toggle Panels",
+		LabelKey:    "Action.Panel.Toggle",
 		Description: "Show or hide panels",
 		DescKey:     "Action.Panel.Toggle.Desc",
 		// Ctrl+O belongs to the program running in the terminal, as in far2l:
@@ -1690,6 +1741,7 @@ func init() {
 		Name:         "Panel.ToggleLeftPanel",
 		Area:         "Shell",
 		Label:        "Toggle Left Panel",
+		LabelKey:     "Action.Panel.ToggleLeftPanel",
 		Description:  "Show or hide the left panel",
 		DescKey:      "Action.Panel.ToggleLeftPanel.Desc",
 		DefaultKeys:  []string{"CtrlF1:NoTerminalApp"},
@@ -1719,6 +1771,7 @@ func init() {
 		Name:         "Panel.ToggleRightPanel",
 		Area:         "Shell",
 		Label:        "Toggle Right Panel",
+		LabelKey:     "Action.Panel.ToggleRightPanel",
 		Description:  "Show or hide the right panel",
 		DescKey:      "Action.Panel.ToggleRightPanel.Desc",
 		DefaultKeys:  []string{"CtrlF2:NoTerminalApp"},
@@ -1748,6 +1801,7 @@ func init() {
 		Name:         "Panel.TogglePassivePanel",
 		Area:         "Shell",
 		Label:        "Toggle Passive Panel",
+		LabelKey:     "Action.Panel.TogglePassivePanel",
 		Description:  "Show or hide the passive panel",
 		DescKey:      "Action.Panel.TogglePassivePanel.Desc",
 		DefaultKeys:  []string{"CtrlP:NoTerminalApp"},
@@ -2059,6 +2113,7 @@ func init() {
 		Name:        "Panel.SortByName",
 		Area:        "Shell",
 		Label:       "Sort by Name",
+		LabelKey:    "Action.Panel.SortByName",
 		Description: "Sort panel by name",
 		DescKey:     "Action.Panel.SortByName.Desc",
 		DefaultKeys: []string{"CtrlF3"},
@@ -2068,6 +2123,7 @@ func init() {
 		Name:        "Panel.SortByExt",
 		Area:        "Shell",
 		Label:       "Sort by Extension",
+		LabelKey:    "Action.Panel.SortByExt",
 		Description: "Sort panel by extension",
 		DescKey:     "Action.Panel.SortByExt.Desc",
 		DefaultKeys: []string{"CtrlF4"},
@@ -2077,6 +2133,7 @@ func init() {
 		Name:        "Panel.SortByTime",
 		Area:        "Shell",
 		Label:       "Sort by Time",
+		LabelKey:    "Action.Panel.SortByTime",
 		Description: "Sort panel by modification time",
 		DescKey:     "Action.Panel.SortByTime.Desc",
 		DefaultKeys: []string{"CtrlF5"},
@@ -2086,6 +2143,7 @@ func init() {
 		Name:        "Panel.SortBySize",
 		Area:        "Shell",
 		Label:       "Sort by Size",
+		LabelKey:    "Action.Panel.SortBySize",
 		Description: "Sort panel by size",
 		DescKey:     "Action.Panel.SortBySize.Desc",
 		DefaultKeys: []string{"CtrlF6"},
@@ -2095,6 +2153,7 @@ func init() {
 		Name:        "Panel.SortUnsorted",
 		Area:        "Shell",
 		Label:       "Unsorted",
+		LabelKey:    "Action.Panel.SortUnsorted",
 		Description: "Disable panel sorting",
 		DescKey:     "Action.Panel.SortUnsorted.Desc",
 		DefaultKeys: []string{"CtrlF7"},
@@ -2509,6 +2568,23 @@ func init() {
 		}),
 	})
 	registerAction(action.Action{
+		Name:        "Editor.CalculateExpression",
+		Area:        "Editor",
+		Label:       "Calculate selection",
+		LabelKey:    "Action.Editor.CalculateExpression",
+		Description: "Evaluate the selected arithmetic expression and replace it with the result",
+		DescKey:     "Action.Editor.CalculateExpression.Desc",
+		MenuPath:    "Edit",
+		Handler: withEditor(func(ev *editor.EditorView) {
+			result, err := ev.CalculateSelection()
+			if err != nil {
+				vtui.ShowMessage(i18n.Msg("Editor.Calculator.Title"), err.Error(), []string{i18n.Msg("vtui.Ok")})
+				return
+			}
+			toast.Show(fmt.Sprintf(i18n.Msg("Editor.Calculator.Result"), result), 2*time.Second)
+		}),
+	})
+	registerAction(action.Action{
 		Name:                "Editor.SortLines",
 		Area:                "Editor",
 		Label:               "Sort lines",
@@ -2898,6 +2974,24 @@ func init() {
 		DefaultKeys: []string{"CtrlR"},
 		MenuPath:    "File",
 		Handler:     withViewer(func(vv *viewer.ViewerView) { vv.Reload() }),
+	})
+	registerAction(action.Action{
+		Name:        "Viewer.ToggleHighlighting",
+		Area:        "Viewer",
+		Label:       "Toggle syntax highlighting",
+		LabelKey:    "Action.Viewer.ToggleHighlighting",
+		Description: "Turn this viewer's syntax highlighting on or off (f4 #1413)",
+		DescKey:     "Action.Viewer.ToggleHighlighting.Desc",
+		DefaultKeys: []string{"CtrlL"},
+		MenuPath:    "File",
+		Handler: withViewer(func(vv *viewer.ViewerView) {
+			if config.App.ViewerHighlighting == config.ViewerHighlightAll {
+				config.App.ViewerHighlighting = config.ViewerHighlightOff
+			} else {
+				config.App.ViewerHighlighting = config.ViewerHighlightAll
+			}
+			vv.RefreshHighlighting()
+		}),
 	})
 	registerAction(action.Action{
 		Name:        "Viewer.Quit",

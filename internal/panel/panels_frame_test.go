@@ -2554,20 +2554,22 @@ func TestPanelsFrame_TerminalForwarding_Advanced(t *testing.T) {
 	pty := &mockPty{}
 	pf.Pty = pty
 
-	// 1. Ctrl+Tab remains a global workspace shortcut in Advanced mode.
+	// 1. Ctrl+Tab goes to the terminal app in Advanced mode (f4 #128): the
+	// protocol can tell it apart from plain Tab, so an app that uses the
+	// chord itself (far2l's own panel switch, say) keeps working.
 	handled := pressKey(pf, &vtinput.InputEvent{
 		Type: vtinput.KeyEventType, KeyDown: true,
 		VirtualKeyCode: vtinput.VK_TAB, ControlKeyState: vtinput.LeftCtrlPressed,
 	})
-	if handled {
-		t.Error("Ctrl+Tab was erroneously forwarded to term.PTY in Advanced mode")
+	if !handled {
+		t.Error("Ctrl+Tab should be forwarded to term.PTY in Advanced mode")
 	}
-	if len(pty.written) != 0 {
-		t.Error("PTY received bytes for Ctrl+Tab in Advanced mode")
+	if len(pty.written) == 0 {
+		t.Error("PTY did not receive bytes for Ctrl+Tab in Advanced mode")
 	}
 	pty.written = nil
 
-	// 2. Shift+Ctrl+Tab should NOT be forwarded in any mode
+	// 2. Shift+Ctrl+Tab stays f4's own workspace shortcut in every mode.
 	handled = pressKey(pf, &vtinput.InputEvent{
 		Type: vtinput.KeyEventType, KeyDown: true,
 		VirtualKeyCode: vtinput.VK_TAB, ControlKeyState: vtinput.LeftCtrlPressed | vtinput.ShiftPressed,
@@ -2607,6 +2609,48 @@ func TestPanelsFrame_TerminalForwarding_BusyNonAltScreenWorkspaceKeys(t *testing
 		if got := pty.String(); got != "" {
 			t.Errorf("workspace key with modifiers %#x reached term.PTY as %q", state, got)
 		}
+	}
+}
+
+// f4 #128: the same split applies to a busy non-AltScreen PTY (a Python REPL
+// and the like) as to an AltScreen app: with an advanced protocol negotiated,
+// plain Ctrl+Tab goes to the child instead of switching workspaces, but
+// Ctrl+Shift+Tab is still f4's.
+func TestPanelsFrame_TerminalForwarding_BusyNonAltScreenAdvancedProtocol(t *testing.T) {
+	pf := NewPanelsFrame()
+	defer pf.Close()
+	pf.ShowPanels = false
+	pf.TermView.UseAltScreen = false
+	pf.TermView.Win32InputMode = true
+
+	pty := &busyMockPty{}
+	pf.Pty = pty
+
+	handled := pressKey(pf, &vtinput.InputEvent{
+		Type:            vtinput.KeyEventType,
+		KeyDown:         true,
+		VirtualKeyCode:  vtinput.VK_TAB,
+		ControlKeyState: vtinput.LeftCtrlPressed,
+	})
+	if !handled {
+		t.Error("Ctrl+Tab should be forwarded to a busy term.PTY in Advanced mode")
+	}
+	if len(pty.written) == 0 {
+		t.Error("busy term.PTY did not receive bytes for Ctrl+Tab in Advanced mode")
+	}
+	pty.Reset()
+
+	handled = pressKey(pf, &vtinput.InputEvent{
+		Type:            vtinput.KeyEventType,
+		KeyDown:         true,
+		VirtualKeyCode:  vtinput.VK_TAB,
+		ControlKeyState: vtinput.LeftCtrlPressed | vtinput.ShiftPressed,
+	})
+	if handled {
+		t.Error("Shift+Ctrl+Tab was erroneously forwarded to a busy term.PTY")
+	}
+	if got := pty.String(); got != "" {
+		t.Errorf("Shift+Ctrl+Tab reached a busy term.PTY as %q", got)
 	}
 }
 
@@ -2686,6 +2730,55 @@ func TestPanelsFrame_ForkFromTerminalOpensPanelsInNewWorkspace(t *testing.T) {
 	waitForLoad(t, clone.Panels[0].(*FileSystemPanel))
 	waitForLoad(t, clone.Panels[1].(*FileSystemPanel))
 }
+
+// f4 discussion #1409: the Settings Center hint for "Terminal presentation"
+// (ConsoleMode) promises it takes effect in new workspaces, without a
+// restart. Clone() used to overwrite the freshly resolved ShellMode of the
+// new workspace with the source workspace's own (possibly stale) ShellMode,
+// so a workspace forked after changing the setting kept showing the old
+// terminal display mode until f4 was restarted. Cloning must instead reflect
+// whatever config.App.ConsoleMode says right now.
+func TestPanelsFrame_Clone_PicksUpConsoleModeChangedAfterSourceCreated(t *testing.T) {
+	oldConsoleMode := config.App.ConsoleMode
+	oldConsoleOverlayUI := config.App.ConsoleOverlayUI
+	oldProbeGUI := terminal.ProbeGUIBackend
+	oldProbeTTY := terminal.ProbeHostTTY
+	oldProbePTY := terminal.ProbePTYUsable
+	defer func() {
+		config.App.ConsoleMode = oldConsoleMode
+		config.App.ConsoleOverlayUI = oldConsoleOverlayUI
+		terminal.ProbeGUIBackend = oldProbeGUI
+		terminal.ProbeHostTTY = oldProbeTTY
+		terminal.ProbePTYUsable = oldProbePTY
+	}()
+	terminal.ProbePTYUsable = func() bool { return true }
+	terminal.ProbeGUIBackend = func() string { return "" }
+	terminal.ProbeHostTTY = func() bool { return true }
+
+	config.App.ConsoleMode = "own"
+	pf := NewPanelsFrame()
+	defer pf.Close()
+	pf.ResizeConsole(100, 30)
+	if pf.ShellMode != terminal.ShellModeOwn {
+		t.Fatalf("source workspace ShellMode = %v, want ShellModeOwn", pf.ShellMode)
+	}
+
+	// The user opens Settings Center and switches "Terminal presentation" to
+	// the host-with-overlay style without restarting f4.
+	config.App.ConsoleMode = "far"
+
+	clone := pf.Clone()
+	defer clone.Close()
+	if clone.ShellMode != terminal.ShellModeHost {
+		t.Errorf("cloned workspace ShellMode = %v, want ShellModeHost after the live ConsoleMode change", clone.ShellMode)
+	}
+	// The already-open source workspace is unaffected until restarted;
+	// forking is what is expected to observe the new value.
+	if pf.ShellMode != terminal.ShellModeOwn {
+		t.Errorf("source workspace ShellMode changed unexpectedly to %v", pf.ShellMode)
+	}
+}
+
 func TestPanelsFrame_ProcessMouse_RightDoubleClickNoEnter(t *testing.T) {
 	pf := NewPanelsFrame()
 	defer pf.Close()

@@ -1,28 +1,31 @@
 package panel
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mattn/go-runewidth"
 	"github.com/unxed/f4/internal/fileops"
+	"github.com/unxed/f4/internal/i18n"
 	"github.com/unxed/f4/vfs"
 )
 
 func TestTextToViewSettingsRoundTrip(t *testing.T) {
-	columns, err := TextToViewSettings("nm, sca ,dmb,O,u,A,P,D,T,DC,DA,DE", "0,10,15%,8,8,10")
+	columns, err := TextToViewSettings("nm, sca ,dmb,O,u,A,P,D,T,DC,DA,DE,ln", "0,10,15%,8,8,10")
 	if err != nil {
 		t.Fatalf("TextToViewSettings: %v", err)
 	}
 	types, widths := ViewSettingsToText(columns)
-	if types != "NM,SCA,DMB,O,U,A,P,D,T,DC,DA,DE" {
+	if types != "NM,SCA,DMB,O,U,A,P,D,T,DC,DA,DE,LN" {
 		t.Errorf("types = %q", types)
 	}
-	if widths != "0,10,15%,8,8,10,0,0,0,0,0,0" {
+	if widths != "0,10,15%,8,8,10,0,0,0,0,0,0,0" {
 		t.Errorf("widths = %q", widths)
 	}
 }
@@ -198,6 +201,98 @@ func TestFormatPanelColumnTime(t *testing.T) {
 	}
 }
 
+func TestPanelLinkCountText(t *testing.T) {
+	known := &FileEntry{VFSItem: vfs.VFSItem{Nlink: 3, KnownMetadata: vfs.MetadataNlink}}
+	if got := panelLinkCountText(known); got != "3" {
+		t.Errorf("known link count = %q, want %q", got, "3")
+	}
+	unknown := &FileEntry{}
+	if got := panelLinkCountText(unknown); got != "" {
+		t.Errorf("unknown link count = %q, want empty", got)
+	}
+}
+
+// TestPanelLinkCountColumnEndToEnd is a regression test for f4#1400: a real
+// file on the local filesystem has one hard link, and a panel mode with an
+// LN column must show it. It also covers the reporter's follow-up
+// (f4#1400): an *additional* hard link to the same file must bump the count
+// past 1 — the original Windows plumbing (fixed here) hardcoded Nlink to 1
+// unconditionally, so it never reflected extra links at all.
+func TestPanelLinkCountColumnEndToEnd(t *testing.T) {
+	resetPanelViewModes(true)
+	defer resetPanelViewModes(true)
+
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "a.txt")
+	if err := os.WriteFile(filePath, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fs := vfs.NewOSVFS(dir)
+	item, err := fs.Stat(context.Background(), filePath)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if !item.HasMetadata(vfs.MetadataNlink) {
+		t.Fatal("Stat did not report Nlink metadata for a real file")
+	}
+
+	fsp := newStableInfoTestPanel(0, 0, 60, 12, fs, []*FileEntry{{VFSItem: item}})
+	columns, err := TextToViewSettings("N,LN", "0,4")
+	if err != nil {
+		t.Fatalf("TextToViewSettings: %v", err)
+	}
+	panelViewModes.overrides[ViewModeDetailed] = &PanelViewSettings{Columns: columns}
+	panelViewModes.generation++
+	fsp.SetViewMode(ViewModeDetailed)
+
+	if got := strings.TrimSpace(fsp.GetCellText(0, 1)); got != "1" {
+		t.Errorf("hard link count of a new file = %q, want %q", got, "1")
+	}
+
+	// Now add a second hard link and confirm the count actually moves —
+	// not just that it starts at a plausible-looking constant.
+	linkPath := filepath.Join(dir, "b.txt")
+	if err := os.Link(filePath, linkPath); err != nil {
+		t.Fatalf("os.Link: %v", err)
+	}
+	linkedItem, err := fs.Stat(context.Background(), filePath)
+	if err != nil {
+		t.Fatalf("Stat after Link: %v", err)
+	}
+	if !linkedItem.HasMetadata(vfs.MetadataNlink) {
+		t.Fatal("Stat did not report Nlink metadata after hard-linking")
+	}
+	if linkedItem.Nlink < 2 {
+		t.Errorf("Nlink after hard-linking = %d, want >= 2", linkedItem.Nlink)
+	}
+
+	fsp2 := newStableInfoTestPanel(0, 0, 60, 12, fs, []*FileEntry{{VFSItem: linkedItem}})
+	fsp2.SetViewMode(ViewModeDetailed)
+	if got := strings.TrimSpace(fsp2.GetCellText(0, 1)); got != strconv.FormatUint(linkedItem.Nlink, 10) {
+		t.Errorf("LN cell after hard-linking = %q, want %q", got, strconv.FormatUint(linkedItem.Nlink, 10))
+	}
+}
+
+// TestPanelLinkCountColumnHeaderWidth is a regression test for f4#1400's
+// follow-up report: the reporter found the LN column header "came out
+// funny" — the default width of 4 truncated the Russian header
+// ("Ссылки") down to "Ссы", an unfortunate truncation of an unrelated
+// word. The default width must fit the full localized header (English and
+// Russian) without truncation.
+func TestPanelLinkCountColumnHeaderWidth(t *testing.T) {
+	defer i18n.InitLang("", "", "")
+
+	for _, lang := range []string{"en", "ru"} {
+		i18n.InitLang(lang, "en", "")
+		title := panelColumnTitle(LinkCountColumn)
+		width := panelColumnDefaultWidth(PanelColumn{Type: LinkCountColumn})
+		if titleWidth := runewidth.StringWidth(title); titleWidth > width {
+			t.Errorf("lang %q: LN header %q needs width %d, default column width is only %d",
+				lang, title, titleWidth, width)
+		}
+	}
+}
+
 func TestUnixPermissionsText(t *testing.T) {
 	for _, tc := range []struct {
 		mode             uint32
@@ -261,6 +356,51 @@ func TestPanelModesFileRoundTrip(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("panel_modes.ini still exists: %v", err)
+	}
+}
+
+// TestPanelModesFileRoundTripPreservesDuplicateColumnTypes is a regression
+// test for f4#410 ("Добавить кастомные режимы колонок"): a custom mode may
+// repeat a column type with independent modifiers per occurrence, exactly
+// the issue's own example of two Name+Size pairs side by side. A round trip
+// through panel_modes.ini that deduplicated columns by type, or let a later
+// occurrence's flags overwrite an earlier one's, would silently collapse
+// the two pairs into one.
+func TestPanelModesFileRoundTripPreservesDuplicateColumnTypes(t *testing.T) {
+	resetPanelViewModes(true)
+	defer resetPanelViewModes(true)
+	path := filepath.Join(t.TempDir(), "settings", "panel_modes.ini")
+
+	columns, err := TextToViewSettings("N,SC,N,SF", "0,10,0,10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	panelViewModes.overrides[ViewMode6] = &PanelViewSettings{Columns: columns}
+	if err := savePanelViewModes(path); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	loaded, err := loadPanelViewModes(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	got := loaded[ViewMode6]
+	if got == nil || len(got.Columns) != 4 {
+		t.Fatalf("mode 6 = %+v", got)
+	}
+	want := []PanelColumn{
+		{Type: NameColumn},
+		{Type: SizeColumn, Flags: ColumnCommas, Width: 10},
+		{Type: NameColumn},
+		{Type: SizeColumn, Flags: ColumnFloatSize, Width: 10},
+	}
+	for i, w := range want {
+		if got.Columns[i] != w {
+			t.Errorf("column %d = %+v, want %+v", i, got.Columns[i], w)
+		}
+	}
+	if types, widths := ViewSettingsToText(got.Columns); types != "N,SC,N,SF" || widths != "0,10,0,10" {
+		t.Fatalf("mode 6 columns %q / %q", types, widths)
 	}
 }
 
