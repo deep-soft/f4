@@ -41,32 +41,36 @@ func (p *ArchivePlugin) Init(api vfs.HostAPI) error {
 	archiveHostAPI = api
 	if contributions, ok := api.(vfs.ContributionHost); ok {
 		addRegistration, err := contributions.RegisterPluginCommand(vfs.PluginCommand{
-			ID:             archiveAddCommandID,
-			Location:       vfs.PluginCommandPanel,
-			Label:          "Add to archive",
-			LabelKey:       "Archive.Command.Add",
-			MenuPath:       "Files",
-			Shortcut:       "Shift+F1",
-			Description:    "Create an archive from the selected files",
-			DescriptionKey: "Archive.Command.Add.Desc",
-			SearchKeys:     []string{"Attributes.Archive"},
-			Run:            actionAddArchive,
+			ID:              archiveAddCommandID,
+			Location:        vfs.PluginCommandPanel,
+			Label:           "Add to archive",
+			LabelKey:        "Archive.Command.Add",
+			MenuPath:        "Files",
+			Shortcut:        "Shift+F1",
+			NotInPluginMenu: true,
+			Description:     "Create an archive from the selected files",
+			DescriptionKey:  "Archive.Command.Add.Desc",
+			SearchKeys:      []string{"Attributes.Archive"},
+			Enabled:         canAddArchive,
+			Run:             actionAddArchive,
 		})
 		if err != nil {
 			return fmt.Errorf("archive: register add command: %w", err)
 		}
 
 		extractRegistration, err := contributions.RegisterPluginCommand(vfs.PluginCommand{
-			ID:             archiveExtractCommandID,
-			Location:       vfs.PluginCommandPanel,
-			Label:          "Extract files",
-			LabelKey:       "Archive.Command.Extract",
-			MenuPath:       "Files",
-			Shortcut:       "Shift+F2",
-			Description:    "Extract the selected archive to the passive panel",
-			DescriptionKey: "Archive.Command.Extract.Desc",
-			SearchKeys:     []string{"Attributes.Archive"},
-			Run:            actionExtractArchive,
+			ID:              archiveExtractCommandID,
+			Location:        vfs.PluginCommandPanel,
+			Label:           "Extract files",
+			LabelKey:        "Archive.Command.Extract",
+			MenuPath:        "Files",
+			Shortcut:        "Shift+F2",
+			NotInPluginMenu: true,
+			Description:     "Extract the selected archive to the passive panel",
+			DescriptionKey:  "Archive.Command.Extract.Desc",
+			SearchKeys:      []string{"Attributes.Archive"},
+			Enabled:         canOperateOnArchive,
+			Run:             actionExtractArchive,
 		})
 		if err != nil {
 			addRegistration.Unregister()
@@ -108,11 +112,81 @@ func resolveLocalArchivePath(app vfs.App) (string, bool) {
 	return srcPath, true
 }
 
+// canOperateOnArchive reports whether "Extract files"/"Test archive"
+// (Shift+F2/Shift+F3) have an archive to act on: either the active panel
+// already is one (ArchiveVFS), where Extract copies the selected members and
+// Test verifies the archive itself, or the cursor sits on a local-filesystem
+// file whose format ArchiveProvider recognizes as an archive -- the same
+// recognition Enter already relies on to decide whether to browse into a
+// file (its CanOpen backs FindProvider, see vfs/vfs.go). Before this,
+// resolveLocalArchivePath's local-filesystem branch accepted any selected
+// name at all, regardless of its format, and only the extraction/testing
+// machinery itself discovered a bad target, well after Shift+F2/Shift+F3
+// had already committed to running it.
+//
+// This backs archive.extract's PluginCommand.Enabled, which dims the Files
+// menu row and command-palette entry, and it also guards the raw
+// actionExtractArchive/actionTestArchive handlers directly: their Shift+F2/
+// Shift+F3 hotkeys are registered through RegisterGlobalHotkey rather than
+// through the plugin-command dispatch that PluginCommand.Enabled gates, so a
+// press still reached them unconditionally (f4#1356).
+func canOperateOnArchive(app vfs.App) bool {
+	srcVfs := app.GetActivePanelVFS()
+	if srcVfs == nil {
+		return false
+	}
+	if _, ok := srcVfs.(*ArchiveVFS); ok {
+		return true
+	}
+	if _, ok := srcVfs.(*vfs.OSVFS); !ok {
+		return false
+	}
+	name := app.GetSelectedName()
+	if name == "" || name == ".." {
+		return false
+	}
+	// Join, not Abs: CanOpen resolves the path itself (it is what
+	// File.EnterDirectory's own isArchive check hands FindProvider too, see
+	// internal/app/actions_table.go), and OSVFS.Abs is idempotent on an
+	// already-absolute path in any case.
+	path := srcVfs.Join(srcVfs.GetPath(), name)
+	return (&ArchiveProvider{}).CanOpen(context.Background(), srcVfs, path)
+}
+
+// canAddArchive reports whether "Add to archive" (Shift+F1) has something to
+// add: at least one marked/selected item besides the ".." navigation row.
+// actionAddArchive already filters exactly this before it opens its name
+// prompt; canAddArchive mirrors that filter without the prompt's side
+// effects, so it can back both the archive.add PluginCommand's Enabled
+// (dims the Files menu row/palette entry) and the Shift+F1 global hotkey,
+// which bypasses PluginCommand.Enabled the same way Shift+F2/Shift+F3 do
+// (see canOperateOnArchive).
+func canAddArchive(app vfs.App) bool {
+	if app.GetActivePanelVFS() == nil {
+		return false
+	}
+	for _, name := range app.GetSelectedNames() {
+		if name != ".." {
+			return true
+		}
+	}
+	return false
+}
+
 // actionExtractArchive runs on the UI thread as a global hotkey handler, so
 // every blocking prompt (app.Message waits for the UI loop) must run on a
 // separate goroutine. Calling app.Message synchronously here deadlocked f4
 // on Shift+F2 inside an archive.
 func actionExtractArchive(app vfs.App) {
+	if !canOperateOnArchive(app) {
+		// Neither an archive panel nor a recognized archive under the
+		// cursor: a dimmed Files-menu row/palette entry would refuse this
+		// through PluginCommand.Enabled, and Shift+F2 refuses it the same
+		// way here, silently, instead of the "Extraction supported only
+		// from local filesystem" dialog this used to show for any target
+		// (f4#1356).
+		return
+	}
 	srcVfs := app.GetActivePanelVFS()
 	dstVfs := app.GetPassivePanelVFS()
 	if srcVfs == nil || dstVfs == nil {
@@ -130,9 +204,6 @@ func actionExtractArchive(app vfs.App) {
 
 	srcPath, ok := resolveLocalArchivePath(app)
 	if !ok {
-		if name := app.GetSelectedName(); name != "" && name != ".." {
-			go app.Message(" Error ", "Extraction supported only from local filesystem", []string{"&Ok"})
-		}
 		return
 	}
 	destDir := dstVfs.GetPath()
@@ -220,11 +291,15 @@ type markedNamesApp interface {
 // the same restriction Shift+F2 already applies to extraction. With nothing
 // marked the whole archive is tested, exactly as before (f4#1250).
 func actionTestArchive(app vfs.App) {
+	if !canOperateOnArchive(app) {
+		// Same guard as actionExtractArchive, and for the same reason: Test
+		// archive has no menu entry to dim at all (it is only ever reached
+		// through the Shift+F3 global hotkey), so refusing silently here is
+		// the only place this class of fix can land for it (f4#1356).
+		return
+	}
 	srcPath, ok := resolveLocalArchivePath(app)
 	if !ok {
-		if name := app.GetSelectedName(); name != "" && name != ".." {
-			go app.Message(" Error ", "Testing supported only for local archives", []string{"&Ok"})
-		}
 		return
 	}
 	// Inside the archive, test with the password it was entered with: the
@@ -964,8 +1039,12 @@ func actionAddArchive(app vfs.App) {
 	// (f4#1504). Only an explicit multi-selection keeps the old directory-
 	// derived suggestion, since there is no single item to name it after.
 	var arcName string
+	sourceIsFile := false
 	if len(names) == 1 {
 		arcName = names[0]
+		if info, err := activeVfs.Stat(context.Background(), activeVfs.Join(activeVfs.GetPath(), names[0])); err == nil {
+			sourceIsFile = !info.IsDir
+		}
 	} else {
 		arcName = activeVfs.Base(activeVfs.GetPath())
 		if arcName == "." || arcName == "" {
@@ -974,10 +1053,15 @@ func actionAddArchive(app vfs.App) {
 	}
 	arcName += ".zip"
 
-	app.InputBox(" Add to archive ", "Archive name:", arcName, func(name string) {
-		if name == "" {
-			return
-		}
+	// What was marked is unmarked once it is in the archive, as after a
+	// copy (f4#2002).
+	selection := captureAddArchiveSelection(app, names)
+
+	// The window with the format, level, method and solid (f4#2002) in
+	// place of the plain name prompt.
+	showAddArchiveDialog(app, arcName, sourceIsFile, func(settings addArchiveSettings) {
+		name := settings.Name
+		opts := settings.options()
 		fullArcPath := activeVfs.Join(activeVfs.GetPath(), name)
 
 		go func() {
@@ -1006,14 +1090,20 @@ func actionAddArchive(app vfs.App) {
 				waitLock = (res == 0)
 			}
 
-			if _, err := activeVfs.Stat(context.Background(), fullArcPath); err == nil {
+			if _, err := activeVfs.Stat(context.Background(), settings.archiveFile(fullArcPath)); err == nil {
 				msg := "The target archive already exists.\nDo you want to overwrite it?"
 				if app.Message(" Warning ", msg, []string{"&Yes", "&No"}) != 0 {
 					return
 				}
 			}
 
-			app.RunAdvancedProgressTask(" Archiving... ", false, func(ctx context.Context, reporter vfs.TaskReporter) (retErr error) {
+			// archived is what went into the archive and skipped what could
+			// not be read, for "Delete files after archiving" and "Skip files
+			// that cannot be read" (f4#2002, part 4).
+			var archived map[string]os.FileInfo
+			var walkedDirs []string
+			skipped := 0
+			writeArchive := func(ctx context.Context, reporter vfs.TaskReporter) (retErr error) {
 				if waitLock {
 					reporter.UpdateTransfer("Waiting", "in queue...", -1, "", -1, "")
 					vfs.GlobalArchiveLockManager.Lock(absArcPath)
@@ -1033,8 +1123,24 @@ func actionAddArchive(app vfs.App) {
 					if osvfs, ok := activeVfs.(*vfs.OSVFS); ok {
 						absPath, _ := osvfs.Abs(fullPath)
 						if err := filepath.Walk(absPath, func(p string, fi os.FileInfo, e error) error {
+							if e == nil && settings.SkipUnreadable && fi.Mode().IsRegular() {
+								e = checkReadable(p)
+							}
 							if e != nil {
-								return e
+								if !settings.SkipUnreadable {
+									return e
+								}
+								skipped++
+								if fi != nil && fi.IsDir() && p != absPath {
+									return filepath.SkipDir
+								}
+								return nil
+							}
+							if fi.IsDir() {
+								walkedDirs = append(walkedDirs, p)
+							}
+							if !settings.wants(fi) {
+								return nil
 							}
 							fileMap[p] = fi
 							if !fi.IsDir() {
@@ -1047,7 +1153,8 @@ func actionAddArchive(app vfs.App) {
 					}
 				}
 
-				a, err := archive.NewArchiver(fullArcPath, activeVfs.GetPath(), archive.Options{Xattrs: false})
+				archived = fileMap
+				a, err := archive.NewArchiver(fullArcPath, activeVfs.GetPath(), opts)
 				if err != nil {
 					return err
 				}
@@ -1112,12 +1219,43 @@ func actionAddArchive(app vfs.App) {
 				}()
 
 				return a.Archive(ctx, fileMap)
+			}
+			app.RunAdvancedProgressTask(" Archiving... ", false, func(ctx context.Context, reporter vfs.TaskReporter) error {
+				if err := writeArchive(ctx, reporter); err != nil {
+					return err
+				}
+				// A format whose archiver writes no volumes is cut into
+				// them once it is complete (f4#2002, part 3).
+				if settings.postSplit() {
+					reporter.UpdateTransfer("Archiving", "volumes...", -1, "", -1, "")
+					if err := splitIntoVolumes(ctx, absArcPath, settings.VolumeSize); err != nil {
+						return err
+					}
+				} else if settings.VolumeSize > 0 {
+					if err := collapseSingleVolume(absArcPath); err != nil {
+						return err
+					}
+				}
+				if settings.DeleteAfter {
+					reporter.UpdateTransfer("Archiving", "deleting...", -1, "", -1, "")
+					return deleteArchived(archived, walkedDirs)
+				}
+				return nil
 			}, func(err error) {
 				if err != nil && err != context.Canceled {
 					go app.Message(" Error ", fmt.Sprintf("Archiving failed:\n%v", err), []string{"&Ok"})
+				} else if err == nil && skipped > 0 {
+					go app.Message(vtui.Msg("Archive.Add.Title"), fmt.Sprintf(vtui.Msg("Archive.Add.Skipped"), skipped), []string{"&Ok"})
 				}
 				if err == nil {
-					app.SetPendingSelection(name)
+					target := settings.archiveFile(name)
+					if _, statErr := os.Stat(absArcPath); statErr == nil {
+						target = name // it came out as one volume
+					}
+					app.SetPendingSelection(target)
+					for _, token := range selection {
+						token.Clear()
+					}
 				}
 				app.RefreshAll()
 			})

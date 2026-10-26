@@ -37,6 +37,19 @@ type Action struct {
 	// EventFilter would run the action before the focused frame gets its normal
 	// chance to consume the key (notably terminal Ctrl+W and Ctrl+N).
 	NativeKeys []string
+	// NativeKeyAliases are more frame-owned keys that do the same as
+	// NativeKeys because the frame does not look at every modifier: vtui
+	// forks a workspace on N with Ctrl held whatever else is. The Hotkey
+	// Configurator lists them, so every key f4 reacts to has a row there,
+	// but menus and the command palette advertise NativeKeys only.
+	NativeKeyAliases []string
+	// NativeKeysFirst says the frame takes the NativeKeys before the hotkey
+	// table, in the state their condition names: the focused quick view's
+	// F3, the quick search's Ctrl+Enter. A binding on the same key then
+	// does not replace the native key, and both are shown. Without it a
+	// binding wins, as it does over vtui's fallbacks, and the native key is
+	// not advertised while one exists.
+	NativeKeysFirst bool
 	// DefaultAreas lists extra areas (besides Area) that get the default
 	// bindings too (e.g. Panel.Toggle works in both Shell and Terminal).
 	DefaultAreas []string
@@ -85,7 +98,28 @@ type Action struct {
 	// the popup. A top-frame test is only safe on a HideFromMenu action,
 	// where Visible is consulted by the command palette alone.
 	Visible func() bool
-	Handler func() bool
+	// Enabled, when set, decides whether the action can actually run right
+	// now. Unlike Visible it does not remove the item: a menu entry or
+	// key-bar F-key with Enabled returning false stays on screen, dimmed
+	// (vtui's MenuItem.Disabled / KeyBar's per-slot Disabled), and its
+	// hotkey is still recognized but does nothing -- RunAction refuses the
+	// call before Handler ever runs. This is the fix for f4#1356's "silent
+	// no-op" class of bug: a command that used to do nothing at all when its
+	// target was empty (e.g. Ctrl+A / F5 / F6 / F8 with nothing marked and
+	// the cursor on "..") now visibly can't be invoked instead of quietly
+	// declining.
+	//
+	// It is asked wherever Visible is (menu build, key-bar labels) plus on
+	// every RunAction call, so the same top-frame caveat documented on
+	// Visible applies here too.
+	Enabled func() bool
+	// KeyBarLabel, when set, lets the key bar name what the key does right
+	// now: it is asked wherever key-bar labels are built, and a non-empty
+	// answer replaces the static label on the bar. Menus and the command
+	// palette keep the static Label. F4 is the user: on a folder it opens the
+	// attributes, not an editor, and the bar should say so (f4#1794).
+	KeyBarLabel func() string
+	Handler     func() bool
 }
 
 // DisplayLabel returns the localized label, falling back to the English one.

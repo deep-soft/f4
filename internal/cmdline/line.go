@@ -1,7 +1,8 @@
 package cmdline
 
 import (
-	"github.com/mattn/go-runewidth"
+	"strings"
+
 	"github.com/unxed/f4/internal/config"
 	"github.com/unxed/f4/internal/theme"
 	"github.com/unxed/vtinput"
@@ -44,13 +45,11 @@ func (cl *CommandLine) SetPosition(x1, y1, x2, y2 int) {
 	cl.ScreenObject.SetPosition(x1, y1, x2, y2)
 	promptLen := 0
 	if len(cl.RichPrompt) > 0 {
-		for _, c := range cl.RichPrompt {
-			if c.Char != vtui.WideCharFiller {
-				promptLen++
-			}
-		}
+		// RichPrompt already contains one entry per rendered screen cell,
+		// including the continuation cells of wide characters.
+		promptLen = len(cl.RichPrompt)
 	} else {
-		promptLen = runewidth.StringWidth(cl.Prompt)
+		promptLen = len(vtui.StringToCharInfo(cl.Prompt, 0))
 	}
 	cl.Edit.SetPosition(x1+promptLen, y1, x2, y2)
 }
@@ -97,6 +96,11 @@ func (cl *CommandLine) DisplayObject(scr *vtui.ScreenBuf) {
 }
 
 func (cl *CommandLine) ProcessKey(e *vtinput.InputEvent) bool {
+	if isCtrlY(e) {
+		// Far: Ctrl+Y clears the command line (docs/FAR2L_COMPAT.md, K-72).
+		clearLine(cl.Edit)
+		return true
+	}
 	handled := cl.Edit.ProcessKey(e)
 	if handled && cl.Edit.HistoryPos != -1 {
 		// If a key was handled by the edit control, it means the text was modified.
@@ -118,9 +122,9 @@ func (cl *CommandLine) ProcessKey(e *vtinput.InputEvent) bool {
 		isDel := e.VirtualKeyCode == vtinput.VK_BACK || e.VirtualKeyCode == vtinput.VK_DELETE
 		if isChar || isDel {
 			top := vtui.FrameManager.GetTopFrame()
-			_, isAc := top.(*vtui.AutoCompleteMenu)
+			_, isAc := AsCompletionMenu(top)
 			if !isAc {
-				ac := vtui.NewAutoCompleteMenu(cl.Edit)
+				ac := NewCompletionMenu(cl.Edit)
 				if ac.HasMatches() {
 					vtui.FrameManager.Push(ac)
 				}
@@ -148,4 +152,37 @@ func (cl *CommandLine) IsEmpty() bool {
 // InsertString adds text to the command line.
 func (cl *CommandLine) InsertString(text string) {
 	cl.Edit.InsertString(text)
+}
+
+// PasteText inserts a captured clipboard value and leaves history browsing,
+// matching the editing semantics of the native paste shortcuts.
+func (cl *CommandLine) PasteText(text string) {
+	cl.Edit.InsertString(singleLine(text))
+	cl.Edit.HistoryPos = -1
+}
+
+// clearLine is what Ctrl+Y does: the text goes, and history browsing with it.
+func clearLine(edit *vtui.Edit) {
+	edit.SetText("")
+	edit.HistoryPos = -1
+}
+
+// isCtrlY: Ctrl+Y alone, no Alt and no Shift.
+func isCtrlY(e *vtinput.InputEvent) bool {
+	if e.Type != vtinput.KeyEventType || !e.KeyDown || e.VirtualKeyCode != vtinput.VK_Y {
+		return false
+	}
+	mods := e.ControlKeyState & (vtinput.LeftCtrlPressed | vtinput.RightCtrlPressed | vtinput.LeftAltPressed | vtinput.RightAltPressed | vtinput.ShiftPressed)
+	return mods == vtinput.LeftCtrlPressed || mods == vtinput.RightCtrlPressed
+}
+
+// singleLine turns every line break of a pasted text (CR, LF, CRLF) into one
+// space: the command line is one line, and a raw line feed in it would run the
+// parts of the text as separate commands (docs/FAR2L_COMPAT.md, B-03, B-08).
+func singleLine(text string) string {
+	if !strings.ContainsAny(text, "\r\n") {
+		return text
+	}
+	text = strings.ReplaceAll(text, "\r\n", " ")
+	return strings.NewReplacer("\r", " ", "\n", " ").Replace(text)
 }

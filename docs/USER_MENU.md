@@ -20,3 +20,29 @@ interpreter, and removes the file afterward.
 
 Items without a shebang retain the existing FarMenu-compatible behavior: each
 non-comment command line is sent to the command window in sequence.
+
+For example, to save a listing of the passive panel in a hidden file in that
+same directory, create an F2 item with the label `Save passive-panel listing`
+and this command:
+
+```text
+#!/usr/bin/env bash
+ls -la !#!/ > !#!/.dir.txt
+```
+
+`!#` switches subsequent substitutions to the passive panel, and `!/` expands
+to that panel's directory. The label is separate from the command, so it can
+describe the action without exposing the substitution syntax in the menu.
+
+The in-place item editor (F4 in the user menu) places the hotkey and item
+label below their captions. The command field shows six lines, with a
+separator above the command section and another above the Save/Cancel buttons.
+Submenu entries omit the command section and keep the button separator.
+The frame includes a close button. Save/Cancel remain centered in the visible
+dialog width when the terminal is resized, including narrow viewports.
+When the dialog is enlarged, Label and Commands stretch horizontally together
+with the separators. Commands also expands vertically; the buttons and their
+separator remain anchored to the bottom of the frame.
+The minimum width is 40 columns. The command editor can shrink from its initial
+16 rows to 11, leaving one editable command row with its caption above it.
+The submenu editor retains an eight-row minimum.

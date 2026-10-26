@@ -38,6 +38,9 @@ type FishVFS struct {
 	host                string
 	port                string
 	user                string
+	// bookmarkBase is the address the session was opened from, see
+	// bookmark_path.go; "" for a session opened some other way.
+	bookmarkBase string
 
 	panelInfoMu sync.RWMutex
 	panelInfo   vfs.PanelInfoProvider
@@ -296,7 +299,7 @@ func newFishVFSFromSession(parent vfs.VFS, sess *fishplus.Session, closer io.Clo
 func establishSession(ctx context.Context, dial FishDialer, opts fishplus.HandshakeOptions) (*fishplus.Session, io.Closer, error) {
 	stdin, stdout, closer, err := dial(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, &dialError{err}
 	}
 	sess := fishplus.NewSession(stdin, stdout, closer)
 	if err := sess.HandshakeWithOptions(ctx, opts); err != nil {
@@ -305,6 +308,12 @@ func establishSession(ctx context.Context, dial FishDialer, opts fishplus.Handsh
 	}
 	return sess, closer, nil
 }
+
+// dialError marks a failure to reach the peer at all, as opposed to a peer that
+// answered and did not speak the protocol.
+type dialError struct{ error }
+
+func (e *dialError) Unwrap() error { return e.error }
 
 // establishWithFallback tries the primary (dial, opts) pair first and
 // falls back to (dialAlt, optsAlt) only when the primary handshake fails
@@ -323,8 +332,17 @@ func establishWithFallback(ctx context.Context, dial FishDialer, opts fishplus.H
 	// try. Only a handshake failure means the transport is fine but the
 	// far side did not recognize the bootstrap; only then is the fallback
 	// worth trying.
-	if _, isRemoteErr := err.(*fishplus.RemoteError); !isRemoteErr && !isHandshakeFailure(err) {
-		return nil, false, nil, err
+	var dialErr *dialError
+	if errors.As(err, &dialErr) {
+		return nil, false, nil, dialErr.error
+	}
+	// A native primary (f4 --fish-server on the peer) fails in whatever way a
+	// peer without f4 fails -- "command not found" and the end of the stream --
+	// so there any handshake error is worth the shell fallback.
+	if opts.Bootstrap != fishplus.BootstrapNative {
+		if _, isRemoteErr := err.(*fishplus.RemoteError); !isRemoteErr && !isHandshakeFailure(err) {
+			return nil, false, nil, err
+		}
 	}
 	if dialAlt == nil {
 		return nil, false, nil, err
@@ -373,6 +391,13 @@ func isHandshakeFailure(err error) bool {
 // rebuilt after the connection drops; a site opened any other way would have
 // to be reopened by hand.
 func NewFishVFS(parent vfs.VFS, host, port, user, pass, keyPath string, timeout int, px netproxy.Settings) (*FishVFS, error) {
+	return NewFishVFSWithOptions(parent, host, port, user, pass, keyPath, timeout, px, FishPreferRemoteF4.Load())
+}
+
+// NewFishVFSWithOptions is NewFishVFS with the choice of server made by the
+// caller: with remoteF4 set the peer's f4 (--fish-server) is tried before the
+// shell helper (see FishPreferRemoteF4).
+func NewFishVFSWithOptions(parent vfs.VFS, host, port, user, pass, keyPath string, timeout int, px netproxy.Settings, remoteF4 bool) (*FishVFS, error) {
 	key := fishPoolKey{host: host, port: port, user: user, proxy: px}
 	if conn := globalFishPool.take(key); conn != nil {
 		return newFishVFSFromPooledConn(parent, conn, host, port, user), nil
@@ -392,10 +417,23 @@ func NewFishVFS(parent vfs.VFS, host, port, user, pass, keyPath string, timeout 
 	// bootstrap with a parse error; the fallback dialer catches that,
 	// asks sshd for a plain shell (which resolves to PowerShell on
 	// Windows), and delivers the base64-encoded helper.ps1 through it.
-	v, err := NewFishVFSOnDialers(ctx, parent,
-		sshFishDialer(host, port, user, pass, keyPath, timeout, px), fishplus.HandshakeOptions{},
-		sshFishDialerPwsh(host, port, user, pass, keyPath, timeout, px), fishplus.HandshakeOptions{Bootstrap: fishplus.BootstrapBase64LinePwsh},
-		title)
+	shell := sshFishDialer(host, port, user, pass, keyPath, timeout, px)
+	pwsh := sshFishDialerPwsh(host, port, user, pass, keyPath, timeout, px)
+	var v *FishVFS
+	var err error
+	if remoteF4 {
+		// Opt-in: try f4 itself as the server first (no helper to upload, and
+		// none of the shell's limits), and fall back to the POSIX shell helper
+		// on a host that does not have it.
+		v, err = NewFishVFSOnDialers(ctx, parent,
+			sshFishDialerNative(host, port, user, pass, keyPath, timeout, px), fishplus.HandshakeOptions{Bootstrap: fishplus.BootstrapNative},
+			shell, fishplus.HandshakeOptions{},
+			title)
+	} else {
+		v, err = NewFishVFSOnDialers(ctx, parent, shell, fishplus.HandshakeOptions{},
+			pwsh, fishplus.HandshakeOptions{Bootstrap: fishplus.BootstrapBase64LinePwsh},
+			title)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -517,6 +555,13 @@ func (v *FishVFS) GetTitle() string { return v.title }
 // its raw remote path (e.g. /root/foo) being recorded as if it were local.
 func (v *FishVFS) HistoryEntry() (display, ref string, ok bool) { return netfoxHistoryEntry(v) }
 func (v *FishVFS) NavigateHistoryEntry(ref string) bool         { return netfoxNavigateHistoryEntry(v, ref) }
+
+// BookmarkPath implements vfs.BookmarkPathProvider: the folder on the server
+// under the address the session was opened from (bookmark_path.go).
+func (v *FishVFS) BookmarkPath(string) (string, bool) {
+	return netfoxBookmarkPath(v.bookmarkBase, v.GetPath())
+}
+func (v *FishVFS) setBookmarkBase(base string) { v.bookmarkBase = base }
 
 // SetPanelTitleFormatter customizes only the path rendered in the panel
 // border. The canonical POSIX path and the session title remain untouched.
@@ -1160,6 +1205,7 @@ func (v *FishVFS) CloneForParent(parent vfs.VFS) *FishVFS {
 		host:                v.host,
 		port:                v.port,
 		user:                v.user,
+		bookmarkBase:        v.bookmarkBase,
 	}
 }
 
@@ -1299,10 +1345,13 @@ func (p *fishProvider) Open(ctx context.Context, parent vfs.VFS, pth string) (vf
 			timeout = t
 		}
 	}
-	res, err := NewFishVFS(parent, cfg.Host, port, cfg.User, cfg.Pass, cfg.KeyPath, timeout, cfg.Proxy())
+	res, err := NewFishVFSWithOptions(parent, cfg.Host, port, cfg.User, cfg.Pass, cfg.KeyPath, timeout, cfg.Proxy(),
+		FishPreferRemoteF4.Load() || cfg.Options[fishRemoteF4Option] == "true")
 	if err != nil {
 		return nil, err
 	}
+	enterStartPath(res, cfg)
+	openedFromConnection(res, parent.Base(pth))
 	return res, nil
 }
 
@@ -1311,7 +1360,21 @@ type fishProtocolHandler struct{}
 func (ph *fishProtocolHandler) Prefix() string      { return "fish+" }
 func (ph *fishProtocolHandler) DefaultPort() string { return "22" }
 func (ph *fishProtocolHandler) BuildExtraUI(cfg *NetFoxConfig, x, y, w, h int) (vtui.UIElement, func()) {
-	return nil, func() {}
+	chk := vtui.NewCheckbox(x, y, vtui.Msg("NetFox.FishRemoteF4"), false)
+	if cfg.Options[fishRemoteF4Option] == "true" {
+		chk.State = 1
+	}
+	save := func() {
+		if chk.State == 1 {
+			if cfg.Options == nil {
+				cfg.Options = make(map[string]string)
+			}
+			cfg.Options[fishRemoteF4Option] = "true"
+		} else {
+			delete(cfg.Options, fishRemoteF4Option)
+		}
+	}
+	return chk, save
 }
 
 func init() {

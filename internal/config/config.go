@@ -459,7 +459,9 @@ type F4Config struct {
 	HelpLanguage             string
 	UseLocalLanguageFiles    bool
 	AlwaysShowMenuBar        bool
-	DialogOuterBorder        bool // draw an extra frame one cell outside dialog/UserMenu borders, far2l/Far3 style (default off)
+	DialogOuterBorder        bool   // leave an empty border outside dialog/UserMenu/drive-menu/plugins-menu borders instead of a second frame: three cells on the sides, one above and below for dialogs, two cells on the sides, one above and below for menus, far2l/Far3 style (default off)
+	SettingsMaximized        bool   // Settings Center always opens maximized (f4#1239, default off)
+	GlyphStyle               string // box, checkbox and radio glyphs of graphical windows: "classic" or "rounded" (f4#285)
 	WorkspaceTabMode         int
 	WorkspaceTabsOverlay     bool
 	CtrlTabShowsMenu         bool
@@ -478,6 +480,13 @@ type F4Config struct {
 	DriveMenuOptions         uint32 // display/filter flags for the Alt+F1/Alt+F2 menu
 	InfoPanelBytes           bool   // Ctrl+L info panel: true = raw bytes, false = human (GiB/MiB…)
 	InfoPanelCPUGPU          bool   // Ctrl+L info panel: show CPU and GPU sections (off by default)
+	TreeRootWholeVolume      bool   // Ctrl+T tree panel root: true = whole current volume (far2l), false = source panel's current directory
+	TreeExplorerMode         bool   // Ctrl+T tree like Explorer's: the panel that opened it follows the tree's cursor (f4#1602)
+	DirSizeCountsFolders     bool   // folder size (F3, quick view) also counts the size file systems give the folders themselves, as far2l does (f4#2005)
+	PlayerBar                bool   // the audio player (Ctrl+Shift+M) draws a playback bar between its clocks (f4#2185)
+	PlayerSpectrum           bool   // the audio player draws the spectrum of what plays, on by default as it always was (f4#2185)
+	PlayerKeys               string // the player's letter keys: PlayerKeysBoth, PlayerKeysWinAmp or PlayerKeysYouTube (f4#2185)
+	PlayerKeyHints           bool   // the player shows its keys under its buttons and in its border; H flips it (f4#2185)
 	EscTogglePanels          bool   // ESC toggles panels visibility (Far ships this as a macro; on by default)
 	TerminalCtrlNWorkspace   bool   // reserve Ctrl+N in terminal views for cloning panels to a workspace
 	KeepTerminalCursor       bool
@@ -485,14 +494,41 @@ type F4Config struct {
 	CursorOvertypeShape      string // caret in overtype mode, same names
 	CursorBlink              bool
 	ConsoleMode              string // "own" | "host" (default "own")
+	PluginDefaultHotkeysOff  string // semicolon-separated hotkeys (e.g. "ShiftF1;ShiftF2") whose plugin defaults the user removed with F4/Del in the plugin menu (f4:config)
+	DragOutModifier          string // "" | "ctrl" | "alt" | "shift": a drag out of a panel starts only while this key is held (default "", f4:config)
+	DragOutHoldMs            int    // without DragOutModifier: how long (ms) a left button is held on a file before a move starts a drag out instead of moving the cursor; 0 starts at once, -1 only outside the rows (default 250, f4:config)
+	DropOnFolder             string // "current" | "folder" | "ask": where files dropped over a folder row go when the backend could not show the target during the drag (default "current", f4:config, #2049)
 	ConsoleOverlayUI         bool   // Show f4 command line and keybar overlay on top of host console (default false)
+	HostConsoleDefaultColors bool   // Host modes: draw the console mirror shown beside a hidden panel in the terminal's own default colours (default false, f4:config)
 	UseWinescape             bool   // Windows only: let the file layer use libwinescape where it is available (default true)
 	AnnounceKittyTerm        bool   // introduce the built-in terminal as kitty, so that image tools use the graphics protocol
 	CommandLineAutoComplete  bool
 	UsePromptFormat          bool
 	PromptFormat             string
+	// The 16 basic ANSI colours as #RRGGBB, in palette order (f4#2071).
+	AnsiColorBlack           string
+	AnsiColorRed             string
+	AnsiColorGreen           string
+	AnsiColorYellow          string
+	AnsiColorBlue            string
+	AnsiColorMagenta         string
+	AnsiColorCyan            string
+	AnsiColorWhite           string
+	AnsiColorBrightBlack     string
+	AnsiColorBrightRed       string
+	AnsiColorBrightGreen     string
+	AnsiColorBrightYellow    string
+	AnsiColorBrightBlue      string
+	AnsiColorBrightMagenta   string
+	AnsiColorBrightCyan      string
+	AnsiColorBrightWhite     string
+	TerminalForeground       string // this and the next four: the embedded terminal's own colours, #RRGGBB or empty for the theme's (f4#2071)
+	TerminalBackground       string
+	TerminalCursorColor      string
+	TerminalSelectionText    string
+	TerminalSelectionColor   string
 	NavigationMode           PanelNavigationMode
-	PanelAutoFilter          bool // panel quick search hides non-matching rows instead of moving the cursor
+	PanelAutoFilter          bool // a lone Alt press opens the panel autofilter (hides non-matching rows); Alt+letter stays the quick search
 	PanelStrictAutoFilter    bool // panel quick search/autofilter requires an exact match instead of tolerating one typo
 	PanelGroupSmallMiB       int
 	PanelGroupMediumMiB      int
@@ -507,45 +543,68 @@ type F4Config struct {
 	// archive even when their content is one. It is a far2l file mask, so
 	// "|" still carves an exception out of it.
 	ArchiveEnterExcludeMask string
+	// ObserverEnterExcludeMask is ArchiveEnterExcludeMask's counterpart for
+	// plugins/observer (f4#1563): files Enter must not open as an Observer
+	// container (an ISO image, for the one module wired up so far) even
+	// when their content is one. Ctrl+PgDn keeps opening them either way.
+	// Empty by default -- unlike office documents, which are ZIP containers
+	// far2l already lists, nothing yet is known to collide with the formats
+	// Observer modules cover.
+	ObserverEnterExcludeMask string
 	// ArchiveTarIndexCache keeps the file index of an opened tar archive in the
 	// cache so that opening it again is instant. Off rebuilds the index every
 	// time, which is slower and never out of date (#1187).
-	ArchiveTarIndexCache     bool
-	EditorExpandTabs         int
-	EditorAutoIndent         bool
-	EditorCursorBeyondEOL    bool
-	EditorTabSize            int
-	EditorUseEditorConfig    bool
-	EditorCrosshair          bool
-	EditorMarkOccurrences    bool
-	UseExternalEditor        bool
-	ExternalEditorCommand    string
-	ExternalEditorConsole    string
-	ExternalEditorGUI        string
-	EditorAutodetectCodePage bool
-	EditorHighlighter        string
-	EditorSyntaxAnimation    bool
-	EditorColorerScheme      string
-	EditorColorerBackground  bool
-	EditorColorerSyntax      bool
-	EditorColorerCatalog     string
-	EditorColorerPairs       bool   // draw the pair under the cursor, FarColorer's PairsDraw
-	EditorColorerOldOutline  bool   // list lines, not labels, in the outliner: FarColorer's OldOutlineView
-	EditorColorerUserHrc     string // user schemes, FarColorer's UserHrcPath
-	EditorColorerUserHrd     string // user colour styles, FarColorer's UserHrdPath
-	EditorColorerHrcSettings string // user HRC settings, FarColorer's UserHrcSettingsPath
-	EditorCrossMode          int
-	ViewerHighlighting       int // where viewers highlight syntax; see ViewerHighlightOff
-	EditorDefaultCodePage    int
+	ArchiveTarIndexCache bool
+	// WatchDirectories refreshes a panel showing a local directory when the
+	// files in it change on disk, via inotify where available and periodic
+	// comparison elsewhere (f4#1668). Off leaves refreshing to the user.
+	WatchDirectories bool
+	// ArchiveUseRatarmountIfAvailable opts in to using the user's own
+	// external `ratarmount` (https://github.com/mxmlnkn/ratarmount), when it
+	// is found on PATH, as a faster tar-index backend instead of f4's own
+	// internal/tarindexcache (#251). This first part only stores the
+	// preference and lets plugins/archive.RatarmountAvailable() detect the
+	// binary; it does not change how archives are opened yet -- see that
+	// function's doc comment for the plan.
+	ArchiveUseRatarmountIfAvailable bool
+	EditorExpandTabs                int
+	EditorAutoIndent                bool
+	EditorCursorBeyondEOL           bool
+	EditorPersistentBlocks          bool
+	EditorTabSize                   int
+	EditorUseEditorConfig           bool
+	EditorCrosshair                 bool
+	EditorShowControlChars          bool
+	EditorMarkOccurrences           bool
+	UseExternalEditor               bool
+	ExternalEditorCommand           string
+	ExternalEditorConsole           string
+	ExternalEditorGUI               string
+	EditorAutodetectCodePage        bool
+	EditorHighlighter               string
+	EditorSyntaxAnimation           bool
+	EditorColorerScheme             string
+	EditorColorerBackground         bool
+	EditorColorerSyntax             bool
+	EditorColorerCatalog            string
+	EditorColorerPairs              bool   // draw the pair under the cursor, FarColorer's PairsDraw
+	EditorColorerOldOutline         bool   // list lines, not labels, in the outliner: FarColorer's OldOutlineView
+	EditorColorerUserHrc            string // user schemes, FarColorer's UserHrcPath
+	EditorColorerUserHrd            string // user colour styles, FarColorer's UserHrdPath
+	EditorColorerHrcSettings        string // user HRC settings, FarColorer's UserHrcSettingsPath
+	EditorCrossMode                 int
+	ViewerHighlighting              int // where viewers highlight syntax; see ViewerHighlightOff
+	EditorDefaultCodePage           int
 	// EditorMemoryMap lets the editor map a local file instead of reading it
 	// in chunks. Off means every buffer takes the lazily fetched path, which
 	// is the escape hatch for a file system where mapping misbehaves.
 	EditorMemoryMap          bool
 	ViewerAutodetectCodePage bool
 	ViewerDefaultCodePage    int
-	// ViewerOpenAsSupportedType sends a picture to the image viewer and a
-	// video to the video player when a file is opened for viewing (issue
-	// #991). Off, every file opens in the text and hex viewer.
+	// ViewerOpenAsSupportedType sends a picture to the image viewer, a
+	// video to the video player, and a Markdown file to the formatted
+	// view (issue #991, then #1625) when a file is opened for viewing.
+	// Off, every file opens in the text and hex viewer.
 	ViewerOpenAsSupportedType bool
 	// SystemANSICodePage and SystemOEMCodePage pin what "ANSI" and "OEM"
 	// mean on a system that cannot be asked. 0 keeps the codepage deduced
@@ -564,6 +623,15 @@ type F4Config struct {
 	WheelMenuDown   int
 	WheelTableUp    int
 	WheelTableDown  int
+	// Wheel acceleration: how many lines the very fastest notch queues on
+	// top of the rows it scrolls at once, WheelAccelerationMin (the ramp
+	// never queues) to WheelAccelerationMax. The spin window, the coast
+	// step and its delay are tuned in code, see internal/wheel.
+	WheelAcceleration int
+	// ElevationIdleSeconds: how long the elevated helper of Windows (UAC) may
+	// stay without requests before f4 closes it and asks again next time;
+	// 0 keeps administrator rights until f4 exits (f4#1768).
+	ElevationIdleSeconds int
 	// Path hints (autocomplete in path inputs and the command line).
 	PathHintTimeout     int  // seconds for a VFS ReadDir behind a hint
 	PathHintFullPath    bool // show full paths in the hint, false = final element only
@@ -573,41 +641,49 @@ type F4Config struct {
 	DialogAutoComplete  bool // drop-down while typing in fields that have history
 	// HistoryShowTimes controls the timestamp presentation in command, folder,
 	// and viewer/editor history dialogs: date+time, date, or hidden.
-	HistoryShowTimes       [HistoryTypeCount]int
-	HistoryDirsPrefixLen   int // command-history directory prefix width
-	SlideShowDelay         int
-	ImageOverlay           bool
-	VideoPauseOnFocusLoss  bool
-	ImageX11OffsetX        int
-	ImageX11OffsetY        int
-	TTYXKeys               bool
-	TTYXKeyList            string
-	ImageExternalTimeout   int
-	ImageDecoderPriority   string
-	RegisteredPlugins      []string
-	ConfirmCopy            bool
-	ConfirmMove            bool
-	ConfirmDelete          bool
-	UseTrash               bool
-	ConfirmExit            bool
-	DeleteCancelFocused    bool
-	AutoSaveSettings       bool
-	AutoSaveDialogSettings bool
-	AutoSavePanelSettings  bool
-	AutoSaveCurrentPanel   bool
-	AutoSaveGUIWindow      bool
-	DefaultFileOpMode      int
-	FileOpPathDisplay      int
-	CopyAccessRights       int
-	MacroRecordFormat      int
-	GuiFont                string
-	GuiUseSystemMonospace  bool
-	GuiFontSize            int
-	GuiCols                int
-	GuiRows                int
-	GuiPosX                int
-	GuiPosY                int
-	GuiPositionSaved       bool
+	HistoryShowTimes             [HistoryTypeCount]int
+	HistoryDirsPrefixLen         int // command-history directory prefix width
+	SlideShowDelay               int
+	ImageOverlay                 bool
+	VideoPauseOnFocusLoss        bool
+	ImageX11OffsetX              int
+	ImageX11OffsetY              int
+	TTYXKeys                     bool
+	TTYXKeyList                  string
+	ImageExternalTimeout         int
+	ImageDecoderPriority         string
+	RegisteredPlugins            []string
+	ConfirmCopy                  bool
+	ConfirmMove                  bool
+	ConfirmDelete                bool
+	UseTrash                     bool
+	ConfirmExit                  bool
+	DeleteCancelFocused          bool
+	AutoSaveSettings             bool
+	AutoSaveDialogSettings       bool
+	AutoSavePanelSettings        bool
+	AutoSaveCurrentPanel         bool
+	AutoSaveGUIWindow            bool
+	DefaultFileOpMode            int
+	QueueSmallOpsBypass          bool // small files in the queue need not wait for a long operation (f4#1894)
+	CopyThreads                  int  // files copied at once between local disks, 1..MaxCopyThreads; 1 is the single-file path (f4#1894)
+	FileOpPathDisplay            int
+	ClipboardImageFormat         string
+	ClipboardImagePNGCompression string
+	ClipboardImageJPEGQuality    int
+	ClipboardImagePrefix         string
+	ClipboardImageTemplate       string
+	ClipboardImageDigitFormat    string
+	CopyAccessRights             int
+	MacroRecordFormat            int
+	GuiFont                      string
+	GuiUseSystemMonospace        bool
+	GuiFontSize                  int
+	GuiCols                      int
+	GuiRows                      int
+	GuiPosX                      int
+	GuiPosY                      int
+	GuiPositionSaved             bool
 	// StartupMode, GuiBackend and TTYBackend answer "what should plain `f4`
 	// do?". They are only defaults: --gui/--tty still win on any single run.
 	// An empty backend means automatic selection.
@@ -671,6 +747,8 @@ var App = F4Config{
 	UseLocalLanguageFiles:    false,
 	AlwaysShowMenuBar:        false,
 	DialogOuterBorder:        false,
+	SettingsMaximized:        false,
+	GlyphStyle:               GlyphStyleClassic,
 	WorkspaceTabMode:         int(vtui.WorkspaceTabsAlways),
 	WorkspaceTabsOverlay:     true,
 	CtrlTabShowsMenu:         false,
@@ -689,6 +767,13 @@ var App = F4Config{
 	DriveMenuOptions:         DefaultDriveMenuOptions,
 	InfoPanelBytes:           false,
 	InfoPanelCPUGPU:          false,
+	TreeRootWholeVolume:      true,
+	TreeExplorerMode:         false,
+	DirSizeCountsFolders:     false,
+	PlayerBar:                true,
+	PlayerSpectrum:           true,
+	PlayerKeys:               PlayerKeysBoth,
+	PlayerKeyHints:           false,
 	EscTogglePanels:          true,
 	TerminalCtrlNWorkspace:   true,
 	KeepTerminalCursor:       false,
@@ -697,6 +782,11 @@ var App = F4Config{
 	CursorBlink:              true,
 	ConsoleMode:              "own",
 	ConsoleOverlayUI:         false,
+	PluginDefaultHotkeysOff:  "",
+	DragOutModifier:          "",
+	DragOutHoldMs:            DefaultDragOutHoldMs,
+	DropOnFolder:             DropOnFolderCurrent,
+	HostConsoleDefaultColors: false,
 	UseWinescape:             true,
 	AnnounceKittyTerm:        true,
 	CommandLineAutoComplete:  true,
@@ -717,99 +807,114 @@ var App = F4Config{
 	// far2l's KnownDocumentTypes (multiarc/src/MultiArc.cpp), the list it
 	// refuses to sink into on Enter "even while its really archive", plus
 	// .epub, which f4 issue #1184 named and far2l's list does not.
-	ArchiveTarIndexCache:     true,
-	ArchiveEnterExcludeMask:  "*.docx,*.docm,*.dotx,*.dotm,*.xlsx,*.xlsm,*.xltx,*.xltm,*.xlsb,*.xlam,*.pptx,*.pptm,*.potx,*.potm,*.ppam,*.ppsx,*.ppsm,*.sldx,*.sldm,*.thmx,*.odt,*.ods,*.odp,*.epub",
-	EditorExpandTabs:         0,
-	EditorAutoIndent:         true,
-	EditorCursorBeyondEOL:    false,
-	EditorTabSize:            4,
-	EditorUseEditorConfig:    true,
-	EditorCrosshair:          false,
-	EditorMarkOccurrences:    true,
-	UseExternalEditor:        false,
-	ExternalEditorCommand:    "",
-	ExternalEditorConsole:    "",
-	ExternalEditorGUI:        "",
-	EditorAutodetectCodePage: true,
-	EditorHighlighter:        "Chroma",
-	EditorSyntaxAnimation:    false,
-	EditorColorerScheme:      "",
-	EditorColorerBackground:  true,
-	EditorColorerSyntax:      true,
-	EditorColorerCatalog:     "",
-	EditorColorerPairs:       true,
-	EditorColorerOldOutline:  true,
-	EditorColorerUserHrc:     "",
-	EditorColorerUserHrd:     "",
-	EditorColorerHrcSettings: "",
-	EditorCrossMode:          ColorerCrossBoth,
-	ViewerHighlighting:       ViewerHighlightOff,
-	EditorDefaultCodePage:    65001,
-	EditorMemoryMap:          true,
-	ViewerAutodetectCodePage: true,
-	ViewerDefaultCodePage:    65001,
-	WheelPanelUp:             0,
-	WheelPanelDown:           0,
-	WheelEditorUp:            0,
-	WheelEditorDown:          0,
-	WheelViewerUp:            0,
-	WheelViewerDown:          0,
-	WheelMenuUp:              0,
-	WheelMenuDown:            0,
-	WheelTableUp:             0,
-	WheelTableDown:           0,
-	PathHintTimeout:          2,
-	PathHintFullPath:         false,
-	PathHintSource:           2,
-	PathHintMaxVisible:       5,
-	PathHintPerCategory:      true,
-	DialogAutoComplete:       true,
-	HistoryShowTimes:         [HistoryTypeCount]int{HistoryShowDateTime, HistoryShowDateTime, HistoryShowDateTime},
-	HistoryDirsPrefixLen:     24,
-	SlideShowDelay:           DefaultSlideShowDelay,
-	ImageOverlay:             true,
-	TTYXKeys:                 true,
-	TTYXKeyList:              DefaultTTYXKeyList,
-	ImageExternalTimeout:     DefaultImageExternalTimeout,
-	ImageDecoderPriority:     "",
-	ConfirmCopy:              true,
-	ConfirmMove:              true,
-	ConfirmDelete:            true,
-	UseTrash:                 false,
-	ConfirmExit:              true,
-	DeleteCancelFocused:      false,
-	AutoSaveSettings:         true,
-	AutoSaveDialogSettings:   true,
-	AutoSavePanelSettings:    true,
-	AutoSaveCurrentPanel:     true,
-	AutoSaveGUIWindow:        true,
-	DefaultFileOpMode:        0,
-	FileOpPathDisplay:        0,
-	CopyAccessRights:         0,
-	GuiFont:                  "",
-	GuiUseSystemMonospace:    true,
-	GuiFontSize:              DefaultGuiFontSize(runtime.GOOS),
-	GuiCols:                  100,
-	GuiRows:                  30,
-	GuiPosX:                  0,
-	GuiPosY:                  0,
-	GuiPositionSaved:         false,
-	StartupMode:              StartupModeAuto,
-	StartInCurrentFolder:     false,
-	GuiBackend:               "",
-	TTYBackend:               "",
-	ConsoleTitleTemplate:     "f4 %Ver %Platform %Admin - %State",
-	DisplayFullPathInTitle:   false,
-	UpdateChannel:            0,
-	ProxyMode:                netproxy.ModeSystem,
-	UpdateInterval:           3, // Default to Weekly
-	EnforceColorCorrection:   true,
-	MenuLoopScroll:           true,
-	HighlightPriority:        0,
-	LastUpdateCheck:          0,
-	LastUpdateVersion:        "",
-	Compare:                  DefaultCompareOptions(),
-	Sync:                     DefaultSyncOptions(),
+	ArchiveTarIndexCache:            true,
+	WatchDirectories:                true,
+	ArchiveUseRatarmountIfAvailable: false,
+	ArchiveEnterExcludeMask:         "*.docx,*.docm,*.dotx,*.dotm,*.xlsx,*.xlsm,*.xltx,*.xltm,*.xlsb,*.xlam,*.pptx,*.pptm,*.potx,*.potm,*.ppam,*.ppsx,*.ppsm,*.sldx,*.sldm,*.thmx,*.odt,*.ods,*.odp,*.epub",
+	ObserverEnterExcludeMask:        "",
+	EditorExpandTabs:                0,
+	EditorAutoIndent:                true,
+	EditorCursorBeyondEOL:           false,
+	EditorPersistentBlocks:          false,
+	EditorTabSize:                   4,
+	EditorUseEditorConfig:           true,
+	EditorCrosshair:                 false,
+	EditorShowControlChars:          false,
+	EditorMarkOccurrences:           true,
+	UseExternalEditor:               false,
+	ExternalEditorCommand:           "",
+	ExternalEditorConsole:           "",
+	ExternalEditorGUI:               "",
+	EditorAutodetectCodePage:        true,
+	EditorHighlighter:               "Chroma",
+	EditorSyntaxAnimation:           false,
+	EditorColorerScheme:             "",
+	EditorColorerBackground:         true,
+	EditorColorerSyntax:             true,
+	EditorColorerCatalog:            "",
+	EditorColorerPairs:              true,
+	EditorColorerOldOutline:         true,
+	EditorColorerUserHrc:            "",
+	EditorColorerUserHrd:            "",
+	EditorColorerHrcSettings:        "",
+	EditorCrossMode:                 ColorerCrossBoth,
+	ViewerHighlighting:              ViewerHighlightOff,
+	EditorDefaultCodePage:           65001,
+	EditorMemoryMap:                 true,
+	ViewerAutodetectCodePage:        true,
+	ViewerDefaultCodePage:           65001,
+	WheelPanelUp:                    0,
+	WheelPanelDown:                  0,
+	WheelEditorUp:                   0,
+	WheelEditorDown:                 0,
+	WheelViewerUp:                   0,
+	WheelViewerDown:                 0,
+	WheelMenuUp:                     0,
+	WheelMenuDown:                   0,
+	WheelTableUp:                    0,
+	WheelTableDown:                  0,
+	WheelAcceleration:               WheelAccelerationDefault,
+	ElevationIdleSeconds:            DefaultElevationIdleSeconds,
+	PathHintTimeout:                 2,
+	PathHintFullPath:                false,
+	PathHintSource:                  2,
+	PathHintMaxVisible:              5,
+	PathHintPerCategory:             true,
+	DialogAutoComplete:              true,
+	HistoryShowTimes:                [HistoryTypeCount]int{HistoryShowDateTime, HistoryShowDateTime, HistoryShowDateTime},
+	HistoryDirsPrefixLen:            24,
+	SlideShowDelay:                  DefaultSlideShowDelay,
+	ImageOverlay:                    true,
+	TTYXKeys:                        true,
+	TTYXKeyList:                     DefaultTTYXKeyList,
+	ImageExternalTimeout:            DefaultImageExternalTimeout,
+	ImageDecoderPriority:            "",
+	ConfirmCopy:                     true,
+	ConfirmMove:                     true,
+	ConfirmDelete:                   true,
+	UseTrash:                        false,
+	ConfirmExit:                     true,
+	DeleteCancelFocused:             false,
+	AutoSaveSettings:                true,
+	AutoSaveDialogSettings:          true,
+	AutoSavePanelSettings:           true,
+	AutoSaveCurrentPanel:            true,
+	AutoSaveGUIWindow:               true,
+	DefaultFileOpMode:               0,
+	QueueSmallOpsBypass:             true,
+	CopyThreads:                     1,
+	FileOpPathDisplay:               0,
+	ClipboardImageFormat:            "png",
+	ClipboardImagePNGCompression:    "default",
+	ClipboardImageJPEGQuality:       90,
+	ClipboardImagePrefix:            "screenshot",
+	ClipboardImageTemplate:          "!{prefix}!!{seq}!",
+	ClipboardImageDigitFormat:       "000",
+	CopyAccessRights:                0,
+	GuiFont:                         "",
+	GuiUseSystemMonospace:           true,
+	GuiFontSize:                     DefaultGuiFontSize(runtime.GOOS),
+	GuiCols:                         100,
+	GuiRows:                         30,
+	GuiPosX:                         0,
+	GuiPosY:                         0,
+	GuiPositionSaved:                false,
+	StartupMode:                     StartupModeAuto,
+	StartInCurrentFolder:            false,
+	GuiBackend:                      "",
+	TTYBackend:                      "",
+	ConsoleTitleTemplate:            "f4 %Ver %Platform %Admin - %State",
+	DisplayFullPathInTitle:          false,
+	UpdateChannel:                   0,
+	ProxyMode:                       netproxy.ModeSystem,
+	UpdateInterval:                  3, // Default to Weekly
+	EnforceColorCorrection:          true,
+	MenuLoopScroll:                  true,
+	HighlightPriority:               0,
+	LastUpdateCheck:                 0,
+	LastUpdateVersion:               "",
+	Compare:                         DefaultCompareOptions(),
+	Sync:                            DefaultSyncOptions(),
 
 	// Pictures and video open in their own viewers (issue #991).
 	ViewerOpenAsSupportedType: true,
@@ -908,6 +1013,8 @@ func parseConfigInto(cfg *F4Config, merged *ini.File) {
 	cfg.DisplayFullPathInTitle = merged.GetString("Interface", "DisplayFullPathInTitle", "0") == "1"
 	cfg.AlwaysShowMenuBar = merged.GetString("Interface", "AlwaysShowMenuBar", "0") == "1"
 	cfg.DialogOuterBorder = merged.GetString("Interface", "DialogOuterBorder", "0") == "1"
+	cfg.SettingsMaximized = merged.GetString("Interface", "SettingsMaximized", "0") == "1"
+	cfg.GlyphStyle = NormalizeGlyphStyle(merged.GetString("Interface", "GlyphStyle", GlyphStyleClassic))
 	switch strings.ToLower(merged.GetString("Interface", "WorkspaceTabMode", "always")) {
 	case "always":
 		cfg.WorkspaceTabMode = int(vtui.WorkspaceTabsAlways)
@@ -915,6 +1022,10 @@ func parseConfigInto(cfg *F4Config, merged *ini.File) {
 		cfg.WorkspaceTabMode = int(vtui.WorkspaceTabsOnCtrl)
 	case "never":
 		cfg.WorkspaceTabMode = int(vtui.WorkspaceTabsNever)
+	case "whilectrl":
+		// Shown for as long as a plain Ctrl is held (f4#1870); "ctrl" is
+		// the Ctrl+Tab mode vtui#496 made of the old one.
+		cfg.WorkspaceTabMode = int(vtui.WorkspaceTabsWhileCtrl)
 	default:
 		cfg.WorkspaceTabMode = int(vtui.WorkspaceTabsMultiple)
 	}
@@ -950,6 +1061,13 @@ func parseConfigInto(cfg *F4Config, merged *ini.File) {
 	cfg.DriveMenuOptions = ParseDriveMenuOptions(merged.GetString("Panel", "DriveMenuOptions", ""))
 	cfg.InfoPanelBytes = merged.GetString("Panel", "InfoPanelBytes", "0") == "1"
 	cfg.InfoPanelCPUGPU = merged.GetString("Panel", "InfoPanelCPUGPU", "0") == "1"
+	cfg.TreeRootWholeVolume = merged.GetString("Panel", "TreeRootWholeVolume", "1") == "1"
+	cfg.TreeExplorerMode = merged.GetString("Panel", "TreeExplorerMode", "0") == "1"
+	cfg.DirSizeCountsFolders = merged.GetString("Panel", "DirSizeCountsFolders", "0") == "1"
+	cfg.PlayerBar = merged.GetString("Panel", "PlayerBar", "1") != "0"
+	cfg.PlayerSpectrum = merged.GetString("Panel", "PlayerSpectrum", "1") != "0"
+	cfg.PlayerKeys = ParsePlayerKeys(merged.GetString("Panel", "PlayerKeys", PlayerKeysBoth))
+	cfg.PlayerKeyHints = merged.GetString("Panel", "PlayerKeyHints", "0") == "1"
 	cfg.EscTogglePanels = merged.GetString("Panel", "EscTogglePanels", "1") == "1"
 	cfg.TerminalCtrlNWorkspace = merged.GetString("Panel", "TerminalCtrlNWorkspace", "1") == "1"
 	cfg.KeepTerminalCursor = merged.GetString("Panel", "KeepTerminalCursor", "0") == "1"
@@ -958,10 +1076,17 @@ func parseConfigInto(cfg *F4Config, merged *ini.File) {
 	cfg.CursorBlink = merged.GetString("Panel", "CursorBlink", "1") != "0"
 	cfg.ConsoleMode = merged.GetString("Panel", "ConsoleMode", "own")
 	cfg.ConsoleOverlayUI = merged.GetString("Panel", "ConsoleOverlayUI", "0") == "1"
+	cfg.PluginDefaultHotkeysOff = strings.TrimSpace(merged.GetString("Panel", "PluginDefaultHotkeysOff", ""))
+	cfg.DragOutModifier = NormalizeDragOutModifier(merged.GetString("Panel", "DragOutModifier", ""))
+	cfg.DragOutHoldMs = NormalizeDragOutHoldMs(merged.GetString("Panel", "DragOutHoldMs", ""))
+	cfg.DropOnFolder = NormalizeDropOnFolder(merged.GetString("Panel", "DropOnFolder", ""))
+	cfg.HostConsoleDefaultColors = merged.GetString("Panel", "HostConsoleDefaultColors", "0") == "1"
 	cfg.UseWinescape = merged.GetString("Panel", "UseWinescape", "1") != "0"
 	cfg.CommandLineAutoComplete = merged.GetString("Panel", "CommandLineAutoComplete", "1") == "1"
 	cfg.UsePromptFormat = merged.GetString("Panel", "UsePromptFormat", "0") == "1"
 	cfg.PromptFormat = merged.GetString("Panel", "PromptFormat", "$u@$n:$p$# ")
+	loadAnsiColors(cfg, func(key, def string) string { return merged.GetString("Panel", key, def) })
+	loadTerminalColors(cfg, func(key, def string) string { return merged.GetString("Panel", key, def) })
 	if mode := merged.GetString("Panel", "NavigationMode", ""); mode != "" {
 		cfg.NavigationMode = ParsePanelNavigationMode(mode)
 	} else if merged.GetString("Panel", "VimHotkeys", "0") == "1" {
@@ -987,6 +1112,10 @@ func parseConfigInto(cfg *F4Config, merged *ini.File) {
 		cfg.ApplyCommandParallelism = runtime.NumCPU()
 	}
 	_, _ = fmt.Sscanf(merged.GetString("Panel", "DefaultFileOpMode", "0"), "%d", &cfg.DefaultFileOpMode)
+	cfg.QueueSmallOpsBypass = merged.GetString("Panel", "QueueSmallOpsBypass", "1") != "0"
+	cfg.CopyThreads = 1
+	_, _ = fmt.Sscanf(merged.GetString("Panel", "CopyThreads", "1"), "%d", &cfg.CopyThreads)
+	cfg.CopyThreads = ClampCopyThreads(cfg.CopyThreads)
 	cfg.ConfirmCopy = merged.GetString("System", "ConfirmCopy", "1") == "1"
 	cfg.ConfirmMove = merged.GetString("System", "ConfirmMove", "1") == "1"
 	cfg.ConfirmDelete = merged.GetString("System", "ConfirmDelete", "1") == "1"
@@ -1008,6 +1137,13 @@ func parseConfigInto(cfg *F4Config, merged *ini.File) {
 	cfg.SystemANSICodePage = parseForcedCodePage(merged.GetString("System", "ANSICodePage", ""))
 	cfg.SystemOEMCodePage = parseForcedCodePage(merged.GetString("System", "OEMCodePage", ""))
 	_, _ = fmt.Sscanf(merged.GetString("Panel", "FileOpPathDisplay", "0"), "%d", &cfg.FileOpPathDisplay)
+	cfg.ClipboardImageFormat = merged.GetString("ClipboardImages", "Format", "png")
+	cfg.ClipboardImagePNGCompression = merged.GetString("ClipboardImages", "PNGCompression", "default")
+	cfg.ClipboardImageJPEGQuality = 90
+	_, _ = fmt.Sscanf(merged.GetString("ClipboardImages", "JPEGQuality", "90"), "%d", &cfg.ClipboardImageJPEGQuality)
+	cfg.ClipboardImagePrefix = merged.GetString("ClipboardImages", "Prefix", "screenshot")
+	cfg.ClipboardImageTemplate = merged.GetString("ClipboardImages", "Template", "!{prefix}!!{seq}!")
+	cfg.ClipboardImageDigitFormat = merged.GetString("ClipboardImages", "DigitFormat", "000")
 	_, _ = fmt.Sscanf(merged.GetString("Panel", "CopyAccessRights", "0"), "%d", &cfg.CopyAccessRights)
 	if cfg.CopyAccessRights < 0 || cfg.CopyAccessRights > 2 {
 		cfg.CopyAccessRights = 0
@@ -1060,14 +1196,19 @@ func parseConfigInto(cfg *F4Config, merged *ini.File) {
 	cfg.EditorAutoComplete = merged.GetString("Editor", "AutoComplete", "1") == "1"
 	cfg.EditorAutoCompleteMask = merged.GetString("Editor", "AutoCompleteMask", "*.go;*.c;*.cpp;*.h;*.hpp;*.py;*.js;*.ts;*.rs;*.java;*.sh;*.txt;*.md;*.html;*.css;*.json")
 	cfg.ArchiveTarIndexCache = merged.GetString("Panel", "ArchiveTarIndexCache", "1") == "1"
+	cfg.WatchDirectories = merged.GetString("Panel", "WatchDirectories", "1") == "1"
+	cfg.ArchiveUseRatarmountIfAvailable = merged.GetString("Panel", "ArchiveUseRatarmountIfAvailable", "0") == "1"
 	cfg.ArchiveEnterExcludeMask = merged.GetString("Panel", "ArchiveEnterExcludeMask", "*.docx,*.docm,*.dotx,*.dotm,*.xlsx,*.xlsm,*.xltx,*.xltm,*.xlsb,*.xlam,*.pptx,*.pptm,*.potx,*.potm,*.ppam,*.ppsx,*.ppsm,*.sldx,*.sldm,*.thmx,*.odt,*.ods,*.odp,*.epub")
+	cfg.ObserverEnterExcludeMask = merged.GetString("Panel", "ObserverEnterExcludeMask", "")
 
 	cfg.EditorExpandTabs = 0
 	_, _ = fmt.Sscanf(merged.GetString("Editor", "ExpandTabs", "0"), "%d", &cfg.EditorExpandTabs)
 	cfg.EditorAutoIndent = merged.GetString("Editor", "AutoIndent", "1") == "1"
 	cfg.EditorCursorBeyondEOL = merged.GetString("Editor", "CursorBeyondEOL", "0") == "1"
+	cfg.EditorPersistentBlocks = merged.GetString("Editor", "PersistentBlocks", "0") == "1"
 	cfg.EditorUseEditorConfig = merged.GetString("Editor", "UseEditorConfig", "1") == "1"
 	cfg.EditorCrosshair = merged.GetString("Editor", "Crosshair", "0") == "1"
+	cfg.EditorShowControlChars = merged.GetString("Editor", "ShowControlChars", "0") == "1"
 	cfg.EditorMarkOccurrences = merged.GetString("Editor", "MarkOccurrences", "1") == "1"
 	cfg.EditorAutodetectCodePage = merged.GetString("Editor", "AutodetectCodePage", "1") == "1"
 	cfg.EditorMemoryMap = merged.GetString("Editor", "MemoryMap", "1") == "1"
@@ -1108,6 +1249,16 @@ func parseConfigInto(cfg *F4Config, merged *ini.File) {
 	cfg.WheelMenuDown = LoadWheelLines(merged, "MenuDown")
 	cfg.WheelTableUp = LoadWheelLines(merged, "TableUp")
 	cfg.WheelTableDown = LoadWheelLines(merged, "TableDown")
+	// [Mouse] — the strength of the fast-spin ramp; its shape is tuned in
+	// code (see internal/wheel), and the value is clamped into its range.
+	cfg.WheelAcceleration = loadWheelInt(merged, "Acceleration", WheelAccelerationDefault, WheelAccelerationMin, WheelAccelerationMax)
+
+	// [Elevation]
+	cfg.ElevationIdleSeconds = DefaultElevationIdleSeconds
+	_, _ = fmt.Sscanf(merged.GetString("Elevation", "IdleSeconds", strconv.Itoa(DefaultElevationIdleSeconds)), "%d", &cfg.ElevationIdleSeconds)
+	if cfg.ElevationIdleSeconds < 0 {
+		cfg.ElevationIdleSeconds = 0
+	}
 
 	// [PathHints]
 	cfg.PathHintTimeout = 2
@@ -1247,6 +1398,8 @@ func SerializeSettingsConfig(cfg F4Config) []byte {
 	fmt.Fprintf(&sb, "DisplayFullPathInTitle = %d\n", map[bool]int{true: 1, false: 0}[cfg.DisplayFullPathInTitle])
 	fmt.Fprintf(&sb, "AlwaysShowMenuBar = %d\n", map[bool]int{true: 1, false: 0}[cfg.AlwaysShowMenuBar])
 	fmt.Fprintf(&sb, "DialogOuterBorder = %d\n", map[bool]int{true: 1, false: 0}[cfg.DialogOuterBorder])
+	fmt.Fprintf(&sb, "SettingsMaximized = %d\n", map[bool]int{true: 1, false: 0}[cfg.SettingsMaximized])
+	fmt.Fprintf(&sb, "GlyphStyle = %s\n", NormalizeGlyphStyle(cfg.GlyphStyle))
 	workspaceTabMode := "multiple"
 	if cfg.WorkspaceTabMode == int(vtui.WorkspaceTabsAlways) {
 		workspaceTabMode = "always"
@@ -1254,6 +1407,8 @@ func SerializeSettingsConfig(cfg F4Config) []byte {
 		workspaceTabMode = "ctrl"
 	} else if cfg.WorkspaceTabMode == int(vtui.WorkspaceTabsNever) {
 		workspaceTabMode = "never"
+	} else if cfg.WorkspaceTabMode == int(vtui.WorkspaceTabsWhileCtrl) {
+		workspaceTabMode = "whilectrl"
 	}
 	ctrlTabMode := "direct"
 	if cfg.CtrlTabShowsMenu {
@@ -1268,7 +1423,10 @@ func SerializeSettingsConfig(cfg F4Config) []byte {
 	fmt.Fprintf(&sb, "MacKeyboard = %s\n\n", ParseMacKeysMode(cfg.MacKeyboard))
 	sb.WriteString("[Panel]\n")
 	fmt.Fprintf(&sb, "ArchiveEnterExcludeMask = %s\n", cfg.ArchiveEnterExcludeMask)
+	fmt.Fprintf(&sb, "ObserverEnterExcludeMask = %s\n", cfg.ObserverEnterExcludeMask)
 	fmt.Fprintf(&sb, "ArchiveTarIndexCache = %d\n", map[bool]int{true: 1, false: 0}[cfg.ArchiveTarIndexCache])
+	fmt.Fprintf(&sb, "WatchDirectories = %d\n", map[bool]int{true: 1, false: 0}[cfg.WatchDirectories])
+	fmt.Fprintf(&sb, "ArchiveUseRatarmountIfAvailable = %d\n", map[bool]int{true: 1, false: 0}[cfg.ArchiveUseRatarmountIfAvailable])
 	fmt.Fprintf(&sb, "ShowHiddenFiles = %d\n", map[bool]int{true: 1, false: 0}[cfg.ShowHiddenFiles])
 	fmt.Fprintf(&sb, "ShowDirPrefix = %d\n", map[bool]int{true: 1, false: 0}[cfg.ShowDirPrefix])
 	fmt.Fprintf(&sb, "ShowHighlightMarks = %d\n", map[bool]int{true: 1, false: 0}[cfg.ShowHighlightMarks])
@@ -1280,6 +1438,13 @@ func SerializeSettingsConfig(cfg F4Config) []byte {
 	fmt.Fprintf(&sb, "DriveMenuOptions = %d\n", cfg.DriveMenuOptions)
 	fmt.Fprintf(&sb, "InfoPanelBytes = %d\n", map[bool]int{true: 1, false: 0}[cfg.InfoPanelBytes])
 	fmt.Fprintf(&sb, "InfoPanelCPUGPU = %d\n", map[bool]int{true: 1, false: 0}[cfg.InfoPanelCPUGPU])
+	fmt.Fprintf(&sb, "TreeRootWholeVolume = %d\n", map[bool]int{true: 1, false: 0}[cfg.TreeRootWholeVolume])
+	fmt.Fprintf(&sb, "TreeExplorerMode = %d\n", map[bool]int{true: 1, false: 0}[cfg.TreeExplorerMode])
+	fmt.Fprintf(&sb, "DirSizeCountsFolders = %d\n", map[bool]int{true: 1, false: 0}[cfg.DirSizeCountsFolders])
+	fmt.Fprintf(&sb, "PlayerBar = %d\n", map[bool]int{true: 1, false: 0}[cfg.PlayerBar])
+	fmt.Fprintf(&sb, "PlayerSpectrum = %d\n", map[bool]int{true: 1, false: 0}[cfg.PlayerSpectrum])
+	fmt.Fprintf(&sb, "PlayerKeys = %s\n", ParsePlayerKeys(cfg.PlayerKeys))
+	fmt.Fprintf(&sb, "PlayerKeyHints = %d\n", map[bool]int{true: 1, false: 0}[cfg.PlayerKeyHints])
 	fmt.Fprintf(&sb, "EscTogglePanels = %d\n", map[bool]int{true: 1, false: 0}[cfg.EscTogglePanels])
 	fmt.Fprintf(&sb, "TerminalCtrlNWorkspace = %d\n", map[bool]int{true: 1, false: 0}[cfg.TerminalCtrlNWorkspace])
 	fmt.Fprintf(&sb, "KeepTerminalCursor = %d\n", map[bool]int{true: 1, false: 0}[cfg.KeepTerminalCursor])
@@ -1287,11 +1452,18 @@ func SerializeSettingsConfig(cfg F4Config) []byte {
 	fmt.Fprintf(&sb, "CursorOvertypeShape = %s\n", NormalizeCursorShape(cfg.CursorOvertypeShape, "block"))
 	fmt.Fprintf(&sb, "CursorBlink = %d\n", map[bool]int{true: 1, false: 0}[cfg.CursorBlink])
 	fmt.Fprintf(&sb, "ConsoleMode = %s\n", cfg.ConsoleMode)
+	fmt.Fprintf(&sb, "PluginDefaultHotkeysOff = %s\n", strings.TrimSpace(cfg.PluginDefaultHotkeysOff))
+	fmt.Fprintf(&sb, "DragOutModifier = %s\n", NormalizeDragOutModifier(cfg.DragOutModifier))
+	fmt.Fprintf(&sb, "DragOutHoldMs = %d\n", clampDragOutHoldMs(cfg.DragOutHoldMs))
+	fmt.Fprintf(&sb, "DropOnFolder = %s\n", NormalizeDropOnFolder(cfg.DropOnFolder))
 	fmt.Fprintf(&sb, "ConsoleOverlayUI = %d\n", map[bool]int{true: 1, false: 0}[cfg.ConsoleOverlayUI])
+	fmt.Fprintf(&sb, "HostConsoleDefaultColors = %d\n", map[bool]int{true: 1, false: 0}[cfg.HostConsoleDefaultColors])
 	fmt.Fprintf(&sb, "UseWinescape = %d\n", map[bool]int{true: 1, false: 0}[cfg.UseWinescape])
 	fmt.Fprintf(&sb, "CommandLineAutoComplete = %d\n", map[bool]int{true: 1, false: 0}[cfg.CommandLineAutoComplete])
 	fmt.Fprintf(&sb, "UsePromptFormat = %d\n", map[bool]int{true: 1, false: 0}[cfg.UsePromptFormat])
 	fmt.Fprintf(&sb, "PromptFormat = %s\n", cfg.PromptFormat)
+	writeAnsiColors(&sb, cfg)
+	writeTerminalColors(&sb, cfg)
 	fmt.Fprintf(&sb, "NavigationMode = %s\n", cfg.NavigationMode.String())
 	fmt.Fprintf(&sb, "PanelAutoFilter = %d\n", map[bool]int{true: 1, false: 0}[cfg.PanelAutoFilter])
 	fmt.Fprintf(&sb, "PanelStrictAutoFilter = %d\n", map[bool]int{true: 1, false: 0}[cfg.PanelStrictAutoFilter])
@@ -1303,9 +1475,13 @@ func SerializeSettingsConfig(cfg F4Config) []byte {
 	fmt.Fprintf(&sb, "SearchExactOnHit = %d\n", map[bool]int{true: 1, false: 0}[cfg.SearchExactOnHit])
 	fmt.Fprintf(&sb, "ApplyCommandParallelism = %d\n", cfg.ApplyCommandParallelism)
 	fmt.Fprintf(&sb, "DefaultFileOpMode = %d\n", cfg.DefaultFileOpMode)
+	fmt.Fprintf(&sb, "QueueSmallOpsBypass = %d\n", map[bool]int{true: 1, false: 0}[cfg.QueueSmallOpsBypass])
+	fmt.Fprintf(&sb, "CopyThreads = %d\n", cfg.CopyThreads)
 	fmt.Fprintf(&sb, "FileOpPathDisplay = %d\n", cfg.FileOpPathDisplay)
 	fmt.Fprintf(&sb, "CopyAccessRights = %d\n", cfg.CopyAccessRights)
 
+	sb.WriteString("\n[ClipboardImages]\n")
+	fmt.Fprintf(&sb, "Format = %s\nPNGCompression = %s\nJPEGQuality = %d\nPrefix = %s\nTemplate = %s\nDigitFormat = %s\n", cfg.ClipboardImageFormat, cfg.ClipboardImagePNGCompression, cfg.ClipboardImageJPEGQuality, cfg.ClipboardImagePrefix, cfg.ClipboardImageTemplate, cfg.ClipboardImageDigitFormat)
 	sb.WriteString("\n[System]\n")
 	fmt.Fprintf(&sb, "ConfirmCopy = %d\n", map[bool]int{true: 1, false: 0}[cfg.ConfirmCopy])
 	fmt.Fprintf(&sb, "ConfirmMove = %d\n", map[bool]int{true: 1, false: 0}[cfg.ConfirmMove])
@@ -1366,8 +1542,10 @@ func SerializeSettingsConfig(cfg F4Config) []byte {
 	fmt.Fprintf(&sb, "ExpandTabs = %d\n", cfg.EditorExpandTabs)
 	fmt.Fprintf(&sb, "AutoIndent = %d\n", map[bool]int{true: 1, false: 0}[cfg.EditorAutoIndent])
 	fmt.Fprintf(&sb, "CursorBeyondEOL = %d\n", map[bool]int{true: 1, false: 0}[cfg.EditorCursorBeyondEOL])
+	fmt.Fprintf(&sb, "PersistentBlocks = %d\n", map[bool]int{true: 1, false: 0}[cfg.EditorPersistentBlocks])
 	fmt.Fprintf(&sb, "UseEditorConfig = %d\n", map[bool]int{true: 1, false: 0}[cfg.EditorUseEditorConfig])
 	fmt.Fprintf(&sb, "Crosshair = %d\n", map[bool]int{true: 1, false: 0}[cfg.EditorCrosshair])
+	fmt.Fprintf(&sb, "ShowControlChars = %d\n", map[bool]int{true: 1, false: 0}[cfg.EditorShowControlChars])
 	fmt.Fprintf(&sb, "MarkOccurrences = %d\n", map[bool]int{true: 1, false: 0}[cfg.EditorMarkOccurrences])
 	fmt.Fprintf(&sb, "TabSize = %d\n", cfg.EditorTabSize)
 	fmt.Fprintf(&sb, "UseExternalEditor = %d\n", map[bool]int{true: 1, false: 0}[cfg.UseExternalEditor])
@@ -1410,6 +1588,9 @@ func SerializeSettingsConfig(cfg F4Config) []byte {
 	fmt.Fprintf(&sb, "MenuDown = %d\n", cfg.WheelMenuDown)
 	fmt.Fprintf(&sb, "TableUp = %d\n", cfg.WheelTableUp)
 	fmt.Fprintf(&sb, "TableDown = %d\n", cfg.WheelTableDown)
+	fmt.Fprintf(&sb, "Acceleration = %d\n", cfg.WheelAcceleration)
+	sb.WriteString("\n[Elevation]\n")
+	fmt.Fprintf(&sb, "IdleSeconds = %d\n", cfg.ElevationIdleSeconds)
 	sb.WriteString("\n[PathHints]\n")
 	fmt.Fprintf(&sb, "Timeout = %d\n", cfg.PathHintTimeout)
 	fmt.Fprintf(&sb, "FullPath = %d\n", map[bool]int{true: 1, false: 0}[cfg.PathHintFullPath])
@@ -1673,6 +1854,32 @@ func LoadWheelLines(ini *ini.File, key string) int {
 	return n
 }
 
+// Bounds and default of the [Mouse] Acceleration key: a settings file that
+// does not mention it ends up with the default, and so does a compiled-in
+// App before any file was read. The weakest value never queues anything, so
+// it is the ramp switched off; see internal/wheel for the ramp itself.
+const (
+	WheelAccelerationMin     = 1
+	WheelAccelerationMax     = 10
+	WheelAccelerationDefault = 5
+)
+
+// loadWheelInt reads an integer [Mouse] key: def when the key is missing or
+// unparsable, then clamped into [min, max]. settings.ini is user text, and
+// no value in it may be able to stop the panel from scrolling or make it
+// scroll at nonsense speed.
+func loadWheelInt(ini *ini.File, key string, def, min, max int) int {
+	n := def
+	_, _ = fmt.Sscanf(ini.GetString("Mouse", key, strconv.Itoa(def)), "%d", &n)
+	if n < min {
+		n = min
+	}
+	if n > max {
+		n = max
+	}
+	return n
+}
+
 // WheelScrollLines resolves a configured wheel speed (0 = follow the system
 // setting) into the number of lines to scroll per wheel notch.
 func WheelScrollLines(cfg int) int {
@@ -1715,73 +1922,40 @@ func ApplyCursorSettings() {
 	vtui.SetCursorStyle(insert, overtype, App.CursorBlink)
 }
 
-func CreateDefaultHighlightIni(path string) {
-	content := `# User highlight rules and sort groups.
+// defaultHighlightIni is the highlight.ini a new profile gets: the comments that
+// describe every key, and the sort groups. Everything before the first section
+// is the header, which RefreshHighlightIniHeader keeps up to date in files that
+// already exist (f4#912).
+const defaultHighlightIni = `# User highlight rules and sort groups.
 #
-# f4 applies file highlighting rules from both the active Color Style (Theme)
-# and this file. By default, rules in this file have higher priority.
-# The two sources are not merged field by field: f4 puts one complete rule
-# list before the other. Change Appearance.HighlightPriority in settings.ini
-# to 0 (user rules first, the default) or 1 (theme rules first).
-# A matching rule normally stops processing even when it has no colour for
-# the current state. Add ContinueProcessing = 1 when a later rule should be
-# allowed to supply or merge the remaining colour components.
+# f4 applies the rules of this file together with those of the active Color
+# Style (Theme). Sections are tried in the order of their numbers and the first
+# match wins, unless it sets ContinueProcessing = 1. Rules of this file go first;
+# set Appearance.HighlightPriority in settings.ini to 1 to put the theme first.
 #
-# You can add your custom highlight groups here (e.g. Mask = *.mp3).
-# Default groups (Hidden, Executables, Directories) are already defined
-# by the active Color Style, so you don't need to duplicate them unless
-# you specifically want to override the theme's colors.
+# A [Highlight_N] section matches an item by its Mask, attributes, size or date.
+# Name is a label, not a matcher. A section without a Mask matches every name,
+# so a rule for folders needs IncludeAttributes = Directory and a rule for files
+# needs ExcludeAttributes = Directory. Attributes: Directory, Hidden, Executable,
+# ReadOnly, System, Archive, Symlink, Junction. Other keys: SizeAbove, SizeBelow,
+# DateType, DateAfter, DateBefore, Mark.
 #
-# A [Highlight_N] section matches an item by its Mask, attributes, size or
-# date. Name is a label for you, not a matcher. The four color keys are
-# selected independently:
-#   NormalColor          - an ordinary, unselected item
-#   SelectedColor        - a selected item
-#   CursorColor          - an ordinary item under the cursor
-#   SelectedCursorColor  - a selected item under the cursor
-# The same four can be spelled the way Far Manager names them in its Files
-# highlighting dialog, which is what a group copied from Far will use:
-#   NormalFileName, SelectedFileName, FileNameUnderCursor,
-#   FileNameSelectedUnderCursor
-# The cursor-specific keys are also accepted as NormalColorUnderCursor and
-# SelectedColorUnderCursor. A color that is omitted leaves the panel's own
-# color for that state, as in Far: SelectedColor does not apply to a selected
-# item under the cursor. Every one of the four takes a foreground, a
-# background, or both:
-#   foreground:#FF00FF | background:#008080
-# Other useful keys are IncludeAttributes/ExcludeAttributes (Directory,
-# Hidden, Executable, ReadOnly, System, Archive, Symlink), SizeAbove,
-# SizeBelow, DateType, DateAfter, DateBefore, Mark, and ContinueProcessing.
+# The four colors are set independently, each as a foreground, a background or
+# both. A color that is omitted leaves the panel's own color for that state:
+#   NormalFileName              - an ordinary item
+#   SelectedFileName            - a selected item
+#   FileNameUnderCursor         - an ordinary item under the cursor
+#   FileNameSelectedUnderCursor - a selected item under the cursor
 #
-# Sections are tried in the order of their numbers and the first match wins,
-# unless it sets ContinueProcessing = 1. A section without a Mask matches
-# every name, so a rule meant for folders needs IncludeAttributes = Directory
-# and a rule meant for files needs ExcludeAttributes = Directory -- a rule
-# with neither repaints the whole panel and hides every rule below it.
+# UseDefaults = 1 turns a section into a change of the built-in colors of its
+# attribute: its place in the file does not matter, it keeps the rest of the
+# theme's rules, and only the colors it names are replaced. When an item has
+# several attributes, the first of these decides: Junction, Symlink, Hidden or
+# System, Directory. So a Directory section does not recolor symlinks or hidden
+# folders, and a Symlink section does not recolor junctions.
 #
-# A comment takes a whole line. There are no trailing comments: '#' also
-# opens a color literal, so anything after a value stays part of that value.
-#
-# Uncomment and adapt these complete examples to add custom rules. The
-# sections are commented out deliberately, so they do not change the panel.
-# [Highlight_100]
-# Name = Archives
-# Mask = *.zip, *.rar, *.7z
-# ExcludeAttributes = Directory
-# NormalColor = foreground:#FF00FF | background:#000000
-# SelectedColor = foreground:#FFFF00 | background:#000000
-# CursorColor = foreground:#FFFFFF | background:#008080
-# SelectedCursorColor = foreground:#FFFF00 | background:#008080
-#
-# The same four colors for folders, written with the Far key names. Note the
-# attribute: without it the section would color the files as well.
-# [Highlight_101]
-# Name = Directories
-# IncludeAttributes = Directory
-# NormalFileName = foreground:#FFFFFF | background:#000000
-# SelectedFileName = foreground:#FFFF00 | background:#000000
-# FileNameUnderCursor = foreground:#FFFFFF | background:#008080
-# FileNameSelectedUnderCursor = foreground:#FFFF00 | background:#008080
+# A comment takes a whole line. There are no trailing comments: '#' also opens
+# a color literal, so anything after a value stays part of that value.
 #
 # Sort groups put files of one kind together on a panel that has "Use sort
 # groups" switched on (Left/Right menu). There are two ways to define them, and
@@ -1797,36 +1971,99 @@ func CreateDefaultHighlightIni(path string) {
 #    the examples below are of this kind. It has the same Mask and attribute
 #    keys and does not interfere with the colours.
 #
+# Sort groups are switched on by default for new panels. To turn them off for
+# a panel, clear Left/Right menu -> "Use sort groups"; f4 remembers the choice.
+# They only take effect while at least one Group is defined in this file.
+#
 # f4 reads this file at start: restart it after editing.
-
-[SortGroup_1]
-Name = Executables
-Group = 0
-IncludeAttributes = executable
-ExcludeAttributes = directory
-
-[SortGroup_2]
-Name = Executables (by name)
-Group = 0
-Mask = *.exe, *.com, *.bat, *.cmd, *.ps1, *.sh
-
-[SortGroup_3]
-Name = Archives
-Group = 1
-Mask = *.zip, *.7z, *.rar, *.tar, *.tgz, *.gz, *.bz2, *.xz, *.zst
-
-[SortGroup_4]
-Name = Images
-Group = 2
-Mask = *.png, *.jpg, *.jpeg, *.gif, *.bmp, *.webp, *.svg, *.ico, *.tif, *.tiff
-
-[SortGroup_5]
-Name = Media
-Group = 3
-Mask = *.mp3, *.flac, *.ogg, *.wav, *.mp4, *.mkv, *.avi, *.webm, *.mov
+#
+# Uncomment and adapt these examples. They are commented out deliberately, so
+# they do not change the panel.
+#
+# [Highlight_100]
+# Name = Archives
+# Mask = *.zip, *.rar, *.7z
+# ExcludeAttributes = Directory
+# NormalFileName = foreground:#FF00FF | background:#000080
+# SelectedFileName = foreground:#FFFF00 | background:#000080
+# FileNameUnderCursor = foreground:#FF00FF | background:#008080
+# FileNameSelectedUnderCursor = foreground:#FFFF00 | background:#008080
+#
+# [Highlight_101]
+# UseDefaults = 1
+# Name = Directories
+# IncludeAttributes = Directory
+# NormalFileName = foreground:#FF00FF | background:#000080
+# SelectedFileName = foreground:#FFFF00 | background:#000080
+# FileNameUnderCursor = foreground:#FF00FF | background:#008080
+# FileNameSelectedUnderCursor = foreground:#FFFF00 | background:#008080
+#
+# [Highlight_102]
+# Name = Documents (a colour and a sort group at once)
+# Mask = *.pdf, *.doc, *.docx, *.odt
+# ExcludeAttributes = Directory
+# Group = 4
+# NormalFileName = foreground:#00FFFF
+#
+# [SortGroup_6]
+# Name = Sources (a sort group only, no colour)
+# Group = 5
+# Mask = *.go, *.c, *.h, *.cpp, *.py, *.pas
+#
 `
+
+// CreateDefaultHighlightIni writes the stock highlight.ini.
+func CreateDefaultHighlightIni(path string) {
+	content := defaultHighlightIni
 	_ = os.WriteFile(path, []byte(content), 0600)
 	_ = os.Chmod(path, 0600)
+}
+
+// highlightIniHeader splits a highlight.ini at its first section: the lines
+// before it are the header (comments and blank lines), the rest is the user's
+// rules. ok is false for a file with no section at all.
+func highlightIniHeader(text string) (header, rest string, ok bool) {
+	pos := 0
+	for pos < len(text) {
+		end := strings.IndexByte(text[pos:], '\n')
+		line := text[pos:]
+		next := len(text)
+		if end >= 0 {
+			line = text[pos : pos+end]
+			next = pos + end + 1
+		}
+		if strings.HasPrefix(strings.TrimSpace(line), "[") {
+			return text[:pos], text[pos:], true
+		}
+		pos = next
+	}
+	return text, "", false
+}
+
+// RefreshHighlightIniHeader rewrites the comments at the top of an existing
+// highlight.ini with those of the stock file, so that a file made by an older f4
+// describes the keys the current one reads (f4#912). Only the lines before the
+// first section are replaced; the rules stay as they are. It reports whether the
+// file was changed. A file with no section, or one it cannot write, is left alone.
+func RefreshHighlightIniHeader(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	oldHeader, rest, ok := highlightIniHeader(text)
+	if !ok {
+		return false
+	}
+	newHeader, _, _ := highlightIniHeader(defaultHighlightIni)
+	if oldHeader == newHeader {
+		return false
+	}
+	// #nosec G703 -- path is the highlight.ini inside the profile directory, built by the caller.
+	if err := os.WriteFile(path, []byte(newHeader+rest), 0600); err != nil {
+		return false
+	}
+	return true
 }
 
 // ApplyProxySettings publishes the configured proxy to netproxy, which is
@@ -1840,4 +2077,75 @@ func ApplyProxySettings() {
 		User: App.ProxyUser,
 		Pass: App.ProxyPass,
 	})
+}
+
+// NormalizeDragOutModifier maps a settings value to one of "", "ctrl", "alt"
+// and "shift"; anything else means no modifier is required.
+func NormalizeDragOutModifier(v string) string {
+	switch v = strings.ToLower(strings.TrimSpace(v)); v {
+	case "ctrl", "alt", "shift":
+		return v
+	}
+	return ""
+}
+
+// DropOnFolder values: where files dropped over a folder row go when the
+// backend could not show the target while the files were dragged (#2049).
+const (
+	DropOnFolderCurrent = "current" // into the folder the panel shows
+	DropOnFolderFolder  = "folder"  // into the folder under the pointer
+	DropOnFolderAsk     = "ask"     // ask which of the two
+)
+
+// NormalizeDropOnFolder maps a settings value to one of the DropOnFolder
+// values; anything else is the default, the folder the panel shows.
+func NormalizeDropOnFolder(v string) string {
+	switch v = strings.ToLower(strings.TrimSpace(v)); v {
+	case DropOnFolderFolder, DropOnFolderAsk:
+		return v
+	}
+	return DropOnFolderCurrent
+}
+
+// DefaultDragOutHoldMs is how long the left button must stay down on a file
+// before a move starts dragging it out of the panel (unxed/f4#1604).
+const DefaultDragOutHoldMs = 250
+
+// MaxDragOutHoldMs bounds DragOutHoldMs; a longer hold is no longer a hold.
+const MaxDragOutHoldMs = 5000
+
+// NormalizeDragOutHoldMs reads a DragOutHoldMs settings value: a number of
+// milliseconds, 0 for "start on the first move", a negative number for "only
+// once the pointer leaves the rows"; empty or unreadable means the default.
+func NormalizeDragOutHoldMs(v string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil {
+		return DefaultDragOutHoldMs
+	}
+	return clampDragOutHoldMs(n)
+}
+
+func clampDragOutHoldMs(n int) int {
+	switch {
+	case n < 0:
+		return -1
+	case n > MaxDragOutHoldMs:
+		return MaxDragOutHoldMs
+	}
+	return n
+}
+
+// The values of F4Config.GlyphStyle.
+const (
+	GlyphStyleClassic = "classic"
+	GlyphStyleRounded = "rounded"
+)
+
+// NormalizeGlyphStyle maps whatever the ini file holds to a known style; an
+// unknown or empty value is the classic one.
+func NormalizeGlyphStyle(v string) string {
+	if strings.EqualFold(strings.TrimSpace(v), GlyphStyleRounded) {
+		return GlyphStyleRounded
+	}
+	return GlyphStyleClassic
 }

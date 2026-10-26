@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
 	"time"
 
@@ -45,7 +46,8 @@ func RunCLI(channelArg string, cfg Settings, b Build, save func(Settings)) int {
 		return 2
 	}
 
-	if explicit && cfg.Channel != channel {
+	switched := explicit && cfg.Channel != channel
+	if switched {
 		// The named channel is configured before GitHub is asked: an "already
 		// up to date" exit or a network failure would otherwise leave the
 		// automatic checks on the old channel, calling the user back to it.
@@ -53,14 +55,25 @@ func RunCLI(channelArg string, cfg Settings, b Build, save func(Settings)) int {
 		save(cfg)
 	}
 
+	// Ctrl+C stops the check and the download, which have changed nothing yet.
+	// Once caught it stays caught through the install below: killed halfway
+	// through unpacking, f4 would be left half replaced, with nobody to put
+	// the backup back.
+	interrupted, stop := interruptContext()
+	defer stop()
 	// A nightly archive takes minutes over a slow link, so this timeout is far
 	// wider than the ten seconds an API query gets.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	ctx, cancel := context.WithTimeout(interrupted, 30*time.Minute)
 	defer cancel()
 
 	fmt.Printf("Checking the %s channel...\n", ChannelName(channel))
-	cand, err := Check(ctx, cfg, b)
+	checkCfg := cfg
+	checkCfg.SwitchedChannel = switched
+	cand, err := Check(ctx, checkCfg, b)
 	if err != nil {
+		if interrupted.Err() != nil {
+			return cancelled()
+		}
 		fmt.Printf("f4: update check failed: %v\n", err)
 		return 1
 	}
@@ -74,7 +87,11 @@ func RunCLI(channelArg string, cfg Settings, b Build, save func(Settings)) int {
 		return 1
 	}
 
-	fmt.Printf("Installing %s\n", cand.DisplayVersion)
+	if cand.OlderThanRunning {
+		fmt.Printf("Installing %s, the current stable release (older than the running build)\n", cand.DisplayVersion)
+	} else {
+		fmt.Printf("Installing %s\n", cand.DisplayVersion)
+	}
 	// Percentages are redrawn with a carriage return, so a redirected run gets
 	// none: in a file they pile into one unreadable line.
 	showProgress := term.IsTerminal(int(os.Stdout.Fd()))
@@ -90,14 +107,27 @@ func RunCLI(channelArg string, cfg Settings, b Build, save func(Settings)) int {
 		fmt.Println()
 	}
 	if err != nil {
+		if interrupted.Err() != nil {
+			return cancelled()
+		}
 		fmt.Printf("f4: download failed: %v\n", err)
 		return 1
 	}
 
-	if err := Install(data, cand.ArchiveKind); err != nil {
-		fmt.Printf("f4: install failed: %v\n", err)
+	// The backup is what puts this build back when the new one does not
+	// install, or installs and does not start.
+	backup, err := BackupExecutable()
+	if err != nil {
+		fmt.Printf("f4: %v\n", err)
 		return 1
 	}
+	if err := Install(data, cand.ArchiveKind); err != nil {
+		return rollBack(backup, fmt.Errorf("install failed: %w", err))
+	}
+	if err := CheckInstalled(); err != nil {
+		return rollBack(backup, err)
+	}
+	_ = RemoveExecutableBackup(backup)
 
 	cfg.LastVersion = cand.UpdateKey
 	cfg.LastCheck = time.Now().Unix()
@@ -105,4 +135,33 @@ func RunCLI(channelArg string, cfg Settings, b Build, save func(Settings)) int {
 
 	fmt.Printf("Installed %s. Restart f4 to use it.\n", cand.DisplayVersion)
 	return 0
+}
+
+// interruptContext is canceled by Ctrl+C, and on Windows by Ctrl+Break, which
+// Go reports as the same os.Interrupt. A variable so that a test can
+// interrupt RunCLI without signalling the whole test binary.
+var interruptContext = func() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt)
+}
+
+// exitInterrupted is what a shell reports for a command stopped by Ctrl+C,
+// 128 + SIGINT, so a script tells a cancelled update from a failed one.
+const exitInterrupted = 130
+
+// cancelled reports an update stopped by Ctrl+C before anything was
+// installed, returning the exit code.
+func cancelled() int {
+	fmt.Println("f4: update cancelled, nothing was installed.")
+	return exitInterrupted
+}
+
+// rollBack puts the previous build back after a failed update and reports
+// both, returning the exit code.
+func rollBack(backup string, cause error) int {
+	if err := RestoreExecutable(backup); err != nil {
+		fmt.Printf("f4: %v\nf4: putting the previous build back failed as well: %v\n", cause, err)
+		return 1
+	}
+	fmt.Printf("f4: %v\nf4: the previous build is back in place.\n", cause)
+	return 1
 }

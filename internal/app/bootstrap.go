@@ -30,6 +30,7 @@ import (
 	"github.com/unxed/f4/internal/theme"
 	"github.com/unxed/f4/internal/update"
 	"github.com/unxed/f4/internal/viewer"
+	"github.com/unxed/f4/internal/winex11drag"
 	"github.com/unxed/f4/vfs"
 	"github.com/unxed/f4/vfs/hostmode"
 	"github.com/unxed/vtinput"
@@ -269,7 +270,7 @@ func openStartupFilesIn(pf *panel.PanelsFrame, viewPaths []string, editPath stri
 		openViewFileIn(pf, path)
 	}
 	if editPath != "" {
-		openEditFileIn(pf, editPath)
+		openStartupEditFileIn(pf, editPath)
 	}
 }
 
@@ -332,6 +333,7 @@ func sudoStartupMode(args []string, askpassParent bool) (dispatcher string, askp
 // deviation recorded for Task 36.
 func Main() {
 	vtui.AppName = "f4"
+	vtui.AppID = "org.unxed.f4"
 	setProcessName()
 	// Before anything asks where the configuration lives: internal/config is a
 	// layer-0 leaf and cannot reach internal/update for the answer.
@@ -360,7 +362,19 @@ func Main() {
 		}
 		return
 	}
-	installConsoleCtrlHandler()
+	// The elevated dispatcher of Windows (f4#1768): UAC started this copy of
+	// f4 for one client, and it does nothing else.
+	if sock, token, found, err := vfs.ParseElevatedDispatcherArgs(os.Args[1:]); found {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		if err := vfs.RunElevatedDispatcher(sock, token, vfs.ElevatedFileOps); err != nil {
+			fmt.Fprintf(os.Stderr, "f4 elevated dispatcher failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	var sudoDispatcher string
 
 	// Initialize SudoClient immediately for all process types
@@ -370,6 +384,9 @@ func Main() {
 	}
 	absExecPath, _ := filepath.Abs(execPath)
 	vfs.InitSudoClient(absExecPath, "")
+	// The UAC helper is closed after this long idle (f4#1768); read on each
+	// use, so a change in f4:config applies at once.
+	vfs.ElevationIdle = func() time.Duration { return time.Duration(config.App.ElevationIdleSeconds) * time.Second }
 
 	// The elevated dispatcher inherits F4_ASKPASS_PARENT from the client that
 	// started sudo. Dispatcher mode must win over askpass mode; otherwise the
@@ -400,6 +417,10 @@ func Main() {
 	if code, handled := runMountCLI(); handled {
 		os.Exit(code)
 	}
+	// f4 --ai "question": the answer on stdout, no UI (f4#1842).
+	if code, handled := runAICLI(os.Args[1:], pipedStdin(), os.Stdout, os.Stderr, vtvibeReadConfig); handled {
+		os.Exit(code)
+	}
 
 	// Setup crash/stderr location before any logging starts; in portable mode
 	// this keeps crash reports inside <configDir>\crashes (Profile\crashes).
@@ -419,11 +440,14 @@ func Main() {
 	vtui.DebugLog("MAIN: Starting with args: %v", os.Args)
 
 	defer func() {
+		terminalDNDStop()
+		macro.MacroMgr.RunExitEvents()
 		SaveSession() // Гарантирует сохранение размеров и путей при любом выходе
 		if plughost.GlobalPluginManager != nil {
 			plughost.GlobalPluginManager.CloseAll()
 		}
 		panel.ShutdownProcessEnvironmentRuntime()
+		removeOpenedCopies()
 		if fileops.GlobalFileState != nil {
 			fileops.GlobalFileState.Flush()
 		}
@@ -468,6 +492,7 @@ func Main() {
 	var updateChannelArg string
 	var installRequested bool
 	var installYes bool
+	var installDesktopRequested bool
 
 	exeName := filepath.Base(absExecPath)
 	if strings.Contains(strings.ToLower(exeName), "gui") {
@@ -503,6 +528,8 @@ func Main() {
 			}
 		case "--install", "--self-install":
 			installRequested = true
+		case "--install-desktop":
+			installDesktopRequested = true
 		case "--yes":
 			installYes = true
 		case "-gui", "--gui":
@@ -560,6 +587,11 @@ func Main() {
 				os.Exit(2)
 			}
 			i += consumed
+		case "--fish-server":
+			// The remote end of a FISH+ session (docs/FISH+.md, "f4 as the
+			// server"): stdin and stdout are the protocol, so nothing else may
+			// be written to stdout, and nothing above has been.
+			os.Exit(runFishServer(os.Stdin, os.Stdout, os.Stderr))
 		case "--new-plugin":
 			pluginName := flagVal
 			if pluginName == "" && i+1 < len(os.Args) && !strings.HasPrefix(os.Args[i+1], "-") {
@@ -653,6 +685,15 @@ F3 would, and its panel shows the file's folder with the cursor on it.
 The following switches may be used in the command line:
  -h, -?, --help         This help and exit
  -v, --version          Displays the current version and exit
+ --ai "question"        Ask the model of Settings → AI and print the answer,
+                         without the UI; piped stdin goes with the question,
+                         --ai-file PATH attaches a file (pictures too),
+                         --ai-model NAME picks another model for this run
+ --ai-bot FILE|URL --ai-yes
+                        Run one round of a bot instruction in the current
+                         folder and print its report; --ai-yes allows its
+                         commands and file changes, which nobody approves
+                         here; --ai-whole runs the round in one context
  --attached             Force run in Attached-mode
  --client [clientPath]
  --cpuprofile [cpuprofile]
@@ -673,7 +714,7 @@ The following switches may be used in the command line:
                          testing where interactive navigation is unreliable)
  -gui, --gui [Backend]  Force run in GUI-mode
                          [Backend] values: "win32" (or "winapi", "gdi"),
-                         "gogpu", "ebiten", "x11", "wayland", "auto",
+                         "gogpu", "ebiten", "x11", "wayland", "cocoa", "auto",
                          if Backend omited, the configured default is used
                          ([Startup] GuiBackend), or the most suitable one;
                          "auto" ignores the configured default for this run
@@ -686,9 +727,16 @@ The following switches may be used in the command line:
                          (bash, zsh or fish, detected from $SHELL) after
                          confirming, or prints the exact line to add by hand
                          for another shell; --yes adds the line without
-                         asking. Unix shells only; not available on Windows
+                         asking. Unix shells only; not available on Windows.
+                         On Linux and BSD it also installs the launcher
+                         (org.unxed.f4.desktop) and icons under
+                         ~/.local/share, for the task bar icon of --gui
+ --install-desktop      Only that: install the launcher and icons for this
+                         executable under ~/.local/share (no sudo), then exit
  --log [logfile]        If =1 or =true uses profile logs/debug.log,
                          otherwise logfile
+ --fish-server          Serve the FISH+ protocol on stdin/stdout (the remote
+                         command of a FISH+ connection to a host with f4)
  --new-plugin [pluginName]
  --server [serverPath]
  -test-plugins          Plugin test mode
@@ -735,6 +783,9 @@ see in vtinput project: https://github.com/unxed/vtinput
 	if installRequested {
 		os.Exit(install.RunCLI(absExecPath, install.Options{AutoConfirm: installYes}))
 	}
+	if installDesktopRequested {
+		os.Exit(install.RunDesktopCLI(absExecPath))
+	}
 
 	for _, arg := range os.Args {
 		if arg == "--askpass" {
@@ -742,6 +793,13 @@ see in vtinput project: https://github.com/unxed/vtinput
 			return
 		}
 	}
+
+	// From here on this process is the file manager or one of its daemons,
+	// which Ctrl+Break must not end. The commands that returned above keep
+	// the console's default: Ctrl+C and Ctrl+Break stop them or reach their
+	// own signal.Notify. Installed before them, the handler swallowed both,
+	// and `f4 --update` could not be stopped mid-download (#2172).
+	installConsoleCtrlHandler()
 
 	// Before the daemon and client branches below, so that a daemon started
 	// with these switches measures itself (#884).
@@ -810,6 +868,14 @@ see in vtinput project: https://github.com/unxed/vtinput
 		})
 	}
 
+	// A bare binary on macOS gets its Finder and Dock icon stamped onto the
+	// file here, before the mode is chosen: a console start (a Finder
+	// double-click on the binary opens Terminal and lands here) is the only
+	// start many installs ever see, and it never reaches RunGui. The
+	// --server/--client daemons and the update helpers returned above and
+	// do not stamp.
+	gui.EnsureDarwinIcon()
+
 	if ttyMode {
 		redirectConsoleWineStderr()
 		terminal.ManageSessions()
@@ -840,6 +906,27 @@ see in vtinput project: https://github.com/unxed/vtinput
 	terminal.ManageSessions()
 }
 
+// ensureDesktopIntegration puts the launcher and icons under ~/.local/share
+// before a GUI window opens, when they are missing or out of date, so that an
+// f4 installed by hand (and updating itself) shows its own icon in the task
+// bar without the user running anything (f4#1290). It needs no sudo, asks
+// nothing and never stops f4 from starting; F4_NO_DESKTOP_INSTALL=1 switches
+// it off.
+func ensureDesktopIntegration() {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	written, err := install.EnsureDesktopAtStart(exe)
+	if err != nil {
+		vtui.DebugLog("MAIN: desktop launcher/icons not installed: %v", err)
+		return
+	}
+	if len(written) > 0 {
+		vtui.DebugLog("MAIN: installed or refreshed %d launcher/icon files under ~/.local/share", len(written))
+	}
+}
+
 // runGuiBackend starts the GUI on a named backend, or on the best available
 // one when the name is empty.
 //
@@ -850,6 +937,7 @@ see in vtinput project: https://github.com/unxed/vtinput
 // saved on a different machine. A backend named on the command line keeps the
 // strict behavior, because there the user asked for that one and is watching.
 func runGuiBackend(backend string, fromConfig bool) error {
+	ensureDesktopIntegration()
 	if backend == "" {
 		return tryRunDefaultGui()
 	}
@@ -865,10 +953,7 @@ func runGuiBackend(backend string, fromConfig bool) error {
 }
 
 func shouldTryGui() bool {
-	if liteBuild {
-		// A lite build has no GUI backend to try (internal/gui/run_lite.go
-		// makes gui.RunGui always fail); go straight to console mode instead
-		// of attempting one and hard-failing when a display happens to be set.
+	if !gui.Available {
 		return false
 	}
 	if runtime.GOOS == "windows" {
@@ -896,6 +981,7 @@ func shouldTryGui() bool {
 // they need the frames that SetupUI creates.
 func setupGuiUI() {
 	SetupUI()
+	winex11drag.Install()
 	openStartupFilesIfRequested()
 }
 
@@ -915,20 +1001,44 @@ func tryRunDefaultGui() error {
 				errs = append(errs, fmt.Sprintf("win32: %v", err))
 			}
 
-			vtui.DebugLog("GUI_AUTO: Trying ebiten...")
-			if err := gui.RunGui("ebiten", setupGuiUI); err == nil {
-				return nil
-			} else {
-				errs = append(errs, fmt.Sprintf("ebiten: %v", err))
+			// A lite build carries neither ebiten nor gogpu (gui.BackendBuilt),
+			// so it goes straight from win32 to x11 instead of collecting two
+			// "not built" errors on the way.
+			if gui.BackendBuilt("ebiten") {
+				vtui.DebugLog("GUI_AUTO: Trying ebiten...")
+				if err := gui.RunGui("ebiten", setupGuiUI); err == nil {
+					return nil
+				} else {
+					errs = append(errs, fmt.Sprintf("ebiten: %v", err))
+				}
 			}
 		}
 
 		// Try gogpu (macOS default; Windows fallback)
-		vtui.DebugLog("GUI_AUTO: Trying gogpu...")
-		if err := gui.RunGui("gogpu", setupGuiUI); err == nil {
-			return nil
-		} else {
-			errs = append(errs, fmt.Sprintf("gogpu: %v", err))
+		if gui.BackendBuilt("gogpu") {
+			vtui.DebugLog("GUI_AUTO: Trying gogpu...")
+			if err := gui.RunGui("gogpu", setupGuiUI); err == nil {
+				return nil
+			} else {
+				errs = append(errs, fmt.Sprintf("gogpu: %v", err))
+			}
+		}
+
+		// macOS: fall back to the native Cocoa window before X11. Cocoa is
+		// always built (unlike gogpu, it carries no vtui_noXXX build tag), so
+		// a lite build -- which has no gogpu -- reaches it right after
+		// gogpu's "not built" error above, and a regular build reaches it if
+		// gogpu's FFI layer could not load. vtui does not pick cocoa on its
+		// own: an empty backend name on darwin still means "look for
+		// DISPLAY/WAYLAND_DISPLAY", so it has to be named explicitly here,
+		// ahead of the X11/XQuartz fallback below (f4#1571).
+		if runtime.GOOS == "darwin" {
+			vtui.DebugLog("GUI_AUTO: Trying cocoa...")
+			if err := gui.RunGui("cocoa", setupGuiUI); err == nil {
+				return nil
+			} else {
+				errs = append(errs, fmt.Sprintf("cocoa: %v", err))
+			}
 		}
 
 		// Fallback to X11 if DISPLAY environment variable is set
@@ -1033,6 +1143,7 @@ func setupUI(firstRunStyle func() (string, bool)) {
 	config.LoadConfig()
 	config.ApplyWheelSettings()
 	config.ApplyMenuSettings()
+	ApplyGlyphStyle()
 	vtui.PathHintProvider = panel.PathHintProvider
 	panel.ApplyPathHintSettings()
 	ctrlTabMode := vtui.WorkspaceCtrlTabDirect
@@ -1098,6 +1209,7 @@ func setupUI(firstRunStyle func() (string, bool)) {
 	panel.AppCommand = handlePanelsAppCommand
 	panel.RunAction = RunAction
 	panel.BuildMenuBarItems = BuildMenuBarItems
+	panel.RefreshMenuRowStates = refreshMenuRowStates
 	panel.SaveSession = SaveSession
 	panel.GetMenuContentSignal = func() panel.MenuContentSignalValue {
 		return panel.MenuContentSignalValue{
@@ -1119,6 +1231,9 @@ func setupUI(firstRunStyle func() (string, bool)) {
 	panel.CurrentArea = macroCurrentArea
 	panel.MacroHotkey = func(e *vtinput.InputEvent) bool { return macroLookupHotkey(macro.MacroMgr, e) }
 	panel.KeyFilter = func(e *vtinput.InputEvent) bool { return macroFilter(macro.MacroMgr, e) }
+	panel.DriveLinkExtraKeyOwners = func(key string) []panel.DriveLinkKeyOwner {
+		return driveLinkRouterKeyOwners(macro.MacroMgr, key)
+	}
 	panel.AISetViewMode = aiSetViewMode
 	vtinput.Logger = vtui.DebugLog // Pipe vtinput logs to vtui's debug logger
 	vtui.GlobalClipboardAccessManager = terminal.NewF4ClipboardAuth()
@@ -1130,6 +1245,10 @@ func setupUI(firstRunStyle func() (string, bool)) {
 	highlightPath := filepath.Join(configDir, "highlight.ini")
 	if _, err := os.Stat(highlightPath); os.IsNotExist(err) {
 		config.CreateDefaultHighlightIni(highlightPath)
+	} else if config.RefreshHighlightIniHeader(highlightPath) {
+		// The comments of a file made by an older f4 are brought up to date
+		// (f4#912); the rules under them are not touched.
+		vtui.DebugLog("highlight.ini: header comments refreshed")
 	}
 	if _, err := os.Stat(highlightPath); err == nil {
 		loadHighlightIni(ini.Load(highlightPath))
@@ -1149,6 +1268,7 @@ func setupUI(firstRunStyle func() (string, bool)) {
 	}
 	keymap.GlobalKeyRemap = keymap.NewKeyRemap(keymapPath)
 	macro.MacroMgr = macro.NewMacroManager(filepath.Join(configDir, "key_macros.ini"))
+	macro.MacroMgr.OnLuaLoaded = syncMacroMenuItems
 	macro.MacroMgr.LoadLuaMacros(f4MacroHost{}, filepath.Join(configDir, "Macros", "scripts"))
 	// Help is initialized after the hotkey manager: key binding topics
 	// are generated from the action registry and must reflect the
@@ -1222,8 +1342,34 @@ func setupUI(firstRunStyle func() (string, bool)) {
 			vtui.FrameManager.SwitchScreen(activeWorkspace)
 		}
 	}
+	panel.InstallTerminalOfferHandler(terminal.RealDNDClient())
+	terminalDNDStop = startTerminalDNDBinding(terminal.RealDNDClient(), vtui.Far2lNegotiated)
+	panel.EnableTreeExpandPersistence(filepath.Join(config.GetF4ConfigDir(), "tree_expanded.txt"))
 	previousEventFilter := vtui.FrameManager.EventFilter
 	vtui.FrameManager.EventFilter = func(e *vtinput.InputEvent) bool {
+		// INPUT_DND (unxed/f4#1628) is the one far2l "f2l" event
+		// vtinput.ParseFar2lAPC does not already translate into a plain
+		// key/mouse/resize InputEvent of its own, so it is still sitting
+		// here, unclaimed, as a Far2lEventType/"event" pair; nothing else
+		// in this filter chain has any business with it either way.
+		if terminal.RealDNDClient().DispatchBridgedEvent(e) {
+			return true
+		}
+		// The lone-Alt detector must see every event before anything can
+		// consume it: an Alt+F7 the hotkey dispatcher takes still spoils
+		// the Alt tap (#1131).
+		// The tap acts after a short grace period, so an Alt release that
+		// only ends an Alt+Tab or Alt+Enter does nothing (#1131).
+		if panel.LoneAltTap(e) {
+			if pf, ok := vtui.FrameManager.GetTopFrame().(*panel.PanelsFrame); ok && pf.CanHandleLoneAlt() {
+				panel.ScheduleLoneAlt(func() {
+					if top, ok := vtui.FrameManager.GetTopFrame().(*panel.PanelsFrame); ok && top == pf {
+						pf.HandleLoneAlt()
+					}
+				})
+				return true
+			}
+		}
 		if panel.HandleTranslatorMouseEvent(e) {
 			return true
 		}
@@ -1303,6 +1449,7 @@ func setupUI(firstRunStyle func() (string, bool)) {
 	// Background update check
 	if config.App.UpdateInterval > 0 {
 		go CheckForUpdates(panels, false)
+		StampFirstPartyPlugins()
 		go plughost.CheckForPluginUpdates()
 	}
 }
@@ -1386,8 +1533,9 @@ func LoadSession() {
 	_, _ = fmt.Sscanf(ini.GetString("Panel/Left", "ViewMode", "0"), "%d", &panel.LastLeftViewMode)
 	_, _ = fmt.Sscanf(ini.GetString("Panel/Left", "SortMode", "0"), "%d", &panel.LastLeftSortMode)
 	panel.LastLeftSortRev = ini.GetString("Panel/Left", "SortReverse", "0") == "1"
-	panel.LastLeftSortGroups = ini.GetString("Panel/Left", "UseSortGroups", "0") == "1"
+	panel.LastLeftSortGroups = ini.GetString("Panel/Left", "UseSortGroups", "1") == "1"
 	panel.LastLeftSortNumeric = ini.GetString("Panel/Left", "SortNumeric", "0") == "1"
+	panel.LastLeftSortSelectedFirst = ini.GetString("Panel/Left", "SortSelectedFirst", "0") == "1"
 	if _, err := fmt.Sscanf(ini.GetString("Panel/Left", "GroupBy", "0"), "%d", &panel.LastLeftGroupBy); err != nil {
 		panel.LastLeftGroupBy = panel.GroupNone
 	}
@@ -1401,8 +1549,9 @@ func LoadSession() {
 	_, _ = fmt.Sscanf(ini.GetString("Panel/Right", "ViewMode", "0"), "%d", &panel.LastRightViewMode)
 	_, _ = fmt.Sscanf(ini.GetString("Panel/Right", "SortMode", "0"), "%d", &panel.LastRightSortMode)
 	panel.LastRightSortRev = ini.GetString("Panel/Right", "SortReverse", "0") == "1"
-	panel.LastRightSortGroups = ini.GetString("Panel/Right", "UseSortGroups", "0") == "1"
+	panel.LastRightSortGroups = ini.GetString("Panel/Right", "UseSortGroups", "1") == "1"
 	panel.LastRightSortNumeric = ini.GetString("Panel/Right", "SortNumeric", "0") == "1"
+	panel.LastRightSortSelectedFirst = ini.GetString("Panel/Right", "SortSelectedFirst", "0") == "1"
 	if _, err := fmt.Sscanf(ini.GetString("Panel/Right", "GroupBy", "0"), "%d", &panel.LastRightGroupBy); err != nil {
 		panel.LastRightGroupBy = panel.GroupNone
 	}
@@ -1601,6 +1750,7 @@ func saveSessionFileError(path string, savePanelSettings, saveCurrentPanel bool)
 	fmt.Fprintf(&sb, "SortReverse = %d\n", map[bool]int{true: 1, false: 0}[panel.LastLeftSortRev])
 	fmt.Fprintf(&sb, "UseSortGroups = %d\n", map[bool]int{true: 1, false: 0}[panel.LastLeftSortGroups])
 	fmt.Fprintf(&sb, "SortNumeric = %d\n", map[bool]int{true: 1, false: 0}[panel.LastLeftSortNumeric])
+	fmt.Fprintf(&sb, "SortSelectedFirst = %d\n", map[bool]int{true: 1, false: 0}[panel.LastLeftSortSelectedFirst])
 	fmt.Fprintf(&sb, "GroupBy = %d\nGroupReverse = %d\nGroupFoldersSeparately = %d\n", panel.LastLeftGroupBy, map[bool]int{true: 1}[panel.LastLeftGroupReverse], map[bool]int{true: 1}[panel.LastLeftGroupFoldersSeparately])
 
 	sb.WriteString("\n[Panel/Right]\n")
@@ -1611,6 +1761,7 @@ func saveSessionFileError(path string, savePanelSettings, saveCurrentPanel bool)
 	fmt.Fprintf(&sb, "SortReverse = %d\n", map[bool]int{true: 1, false: 0}[panel.LastRightSortRev])
 	fmt.Fprintf(&sb, "UseSortGroups = %d\n", map[bool]int{true: 1, false: 0}[panel.LastRightSortGroups])
 	fmt.Fprintf(&sb, "SortNumeric = %d\n", map[bool]int{true: 1, false: 0}[panel.LastRightSortNumeric])
+	fmt.Fprintf(&sb, "SortSelectedFirst = %d\n", map[bool]int{true: 1, false: 0}[panel.LastRightSortSelectedFirst])
 	fmt.Fprintf(&sb, "GroupBy = %d\nGroupReverse = %d\nGroupFoldersSeparately = %d\n", panel.LastRightGroupBy, map[bool]int{true: 1}[panel.LastRightGroupReverse], map[bool]int{true: 1}[panel.LastRightGroupFoldersSeparately])
 	panel.WriteWorkspaceSessions(&sb, panel.LastWorkspaceSessions, panel.LastActiveWorkspace)
 

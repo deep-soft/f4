@@ -53,6 +53,12 @@ func startLocalConPTY(t *testing.T) *panel.PanelsFrame {
 	panel.SpawnLocalShellPTY = true
 	config.App.ConsoleMode = "own"
 	vtui.FrameManager.Init(vtui.NewSilentScreenBuf())
+	// Init keeps the task queue, and tasks other tests left in it would run
+	// below, on this frame. TestQueuedTrashUsesActionBoundaryPathSnapshot and
+	// TestPanelsFrame_AIHotkeyCanBeUnbound leave one each, and with both
+	// before it the startup prompt never arrived (main cfd559df0,
+	// -shuffle=1792292986636179300, windows/amd64 and windows/arm64).
+	drainFrameTasks()
 
 	pf := panel.NewPanelsFrame()
 	pf.ResizeConsole(80, 25)
@@ -60,9 +66,17 @@ func startLocalConPTY(t *testing.T) *panel.PanelsFrame {
 	return pf
 }
 
+// localConPTYStartTimeout is how long cmd.exe gets to start in a ConPTY and
+// print its first prompt. Five seconds was not enough on the windows/arm64
+// runner with the rest of the package's tests running beside it (main
+// 60ee6e81a, 14-10-2026: "startup prompt did not arrive" at 5.03s, with no
+// change near the terminal). The wait ends as soon as the prompt is there,
+// so a long limit costs nothing when the shell is quick.
+const localConPTYStartTimeout = 30 * time.Second
+
 func waitForLocalConPTYPrompt(t *testing.T, pf *panel.PanelsFrame, previous terminal.PtyBackend) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(localConPTYStartTimeout)
 	for pf.GetActivePTY() == nil || pf.GetActivePTY() == previous {
 		drainFrameTasks()
 		if time.Now().After(deadline) {
@@ -70,10 +84,17 @@ func waitForLocalConPTYPrompt(t *testing.T, pf *panel.PanelsFrame, previous term
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	promptDeadline := time.Now().Add(5 * time.Second)
+	promptDeadline := time.Now().Add(localConPTYStartTimeout)
 	for !pf.ShellPromptReady {
 		drainFrameTasks()
 		if time.Now().After(promptDeadline) {
+			// The prompt settles only once cmd.exe has no console child; say
+			// which ones it has, so a red run shows what held it.
+			if inspector, ok := pf.GetActivePTY().(interface {
+				ChildProcesses() []terminal.ChildProcess
+			}); ok {
+				t.Logf("children of the shell at the deadline: %+v", inspector.ChildProcesses())
+			}
 			t.Fatal("local ConPTY startup prompt did not arrive")
 		}
 		time.Sleep(10 * time.Millisecond)

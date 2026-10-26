@@ -26,11 +26,12 @@ type jsonDocument struct {
 	// doubles as the content-sniffing marker IsSheetFile looks for: any
 	// object with this key at the top level is treated as a candidate sheet
 	// file before the rest of its shape is even checked.
-	Schema     int            `json:"schema"`
-	Title      string         `json:"title"`
-	Separators bool           `json:"separators"`
-	Columns    map[string]int `json:"columns"`
-	Cells      []jsonCell     `json:"cells"`
+	Schema       int            `json:"schema"`
+	Title        string         `json:"title"`
+	Separators   bool           `json:"separators"`
+	CSVSeparator rune           `json:"csv_separator"`
+	Columns      map[string]int `json:"columns"`
+	Cells        []jsonCell     `json:"cells"`
 }
 
 type jsonCell struct {
@@ -47,19 +48,20 @@ type jsonCell struct {
 // file held before.
 //
 // This is the lite-build store: it exists so "-tags lite" avoids linking
-// github.com/ncruces/go-sqlite3 (and its embedded wazero runtime) for a
-// single feature that has nothing to do with either the SQLite plugin or
-// archive indexing (f4#1552). A regular build keeps using store.go's
+// github.com/ncruces/go-sqlite3 (the whole SQLite engine, translated to
+// Go) for a single feature that has nothing to do with either the SQLite
+// plugin or archive indexing (f4#1552). A regular build keeps using store.go's
 // SQLite-backed format instead, behind the same Save/Load/IsSheetFile API
 // but writing a physically different, incompatible file (see the package
 // doc comment in cell.go): a file saved by one build is not recognised as a
 // sheet by the other.
 func (s *Sheet) Save(_ context.Context, path string) error {
 	doc := jsonDocument{
-		Schema:     SchemaVersion,
-		Title:      s.Title,
-		Separators: s.Separators,
-		Columns:    make(map[string]int),
+		Schema:       SchemaVersion,
+		Title:        s.Title,
+		Separators:   s.Separators,
+		CSVSeparator: s.CSVSeparator,
+		Columns:      make(map[string]int),
 	}
 	for col, width := range s.ColumnWidths() {
 		doc.Columns[strconv.Itoa(col)] = width
@@ -111,6 +113,9 @@ func Load(_ context.Context, path string) (*Sheet, error) {
 
 	sheet.Title = doc.Title
 	sheet.Separators = doc.Separators
+	if doc.CSVSeparator != 0 {
+		sheet.CSVSeparator = doc.CSVSeparator
+	}
 
 	for key, width := range doc.Columns {
 		col, err := strconv.Atoi(key)

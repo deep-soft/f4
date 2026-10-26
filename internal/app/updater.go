@@ -85,6 +85,13 @@ func shouldCheck() bool {
 }
 
 func CheckForUpdates(pf *panel.PanelsFrame, manual bool) {
+	checkForUpdates(pf, manual, false)
+}
+
+// checkForUpdates is CheckForUpdates for a caller that knows the user has just
+// picked a different channel: moving from nightly to stable then offers the
+// stable release even when it is older than the running build (#1218).
+func checkForUpdates(pf *panel.PanelsFrame, manual, switchedChannel bool) {
 	if !manual && !shouldCheck() {
 		return
 	}
@@ -95,7 +102,9 @@ func CheckForUpdates(pf *panel.PanelsFrame, manual bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	cand, err := update.Check(ctx, updateSettings(), currentBuild())
+	cfg := updateSettings()
+	cfg.SwitchedChannel = switchedChannel
+	cand, err := update.Check(ctx, cfg, currentBuild())
 	if err != nil {
 		reportUpdateError(manual, err.Error())
 		return
@@ -121,7 +130,7 @@ func CheckForUpdates(pf *panel.PanelsFrame, manual bool) {
 	}
 
 	vtui.FrameManager.PostTask(func() {
-		msg := fmt.Sprintf("An update is available: %s\n\nDo you want to download and install it now?", cand.DisplayVersion)
+		msg := updatePromptText(cand)
 		dlg := vtui.ShowMessage(" Auto Update ", msg, []string{"&Yes", "&No"})
 		dlg.OnResult = func(code int) {
 			if code == 0 {
@@ -139,6 +148,16 @@ func CheckForUpdates(pf *panel.PanelsFrame, manual bool) {
 	})
 }
 
+// updatePromptText words the offer. A stable release offered after a move
+// from nightly can be older than the running build, and the user should know
+// that before agreeing to it.
+func updatePromptText(cand update.Candidate) string {
+	if cand.OlderThanRunning {
+		return fmt.Sprintf("The stable channel offers %s.\nIt is older than the build you are running.\n\nDo you want to download and install it now?", cand.DisplayVersion)
+	}
+	return fmt.Sprintf("An update is available: %s\n\nDo you want to download and install it now?", cand.DisplayVersion)
+}
+
 func reportUpdateError(manual bool, msg string) {
 	vtui.DebugLog("UPDATER ERROR: %s", msg)
 	if manual {
@@ -154,20 +173,45 @@ func restartCommand(executable string, args []string, workingDir string) *exec.C
 	return cmd
 }
 
+// restartLog and startRestart are variables so that a test can observe the
+// diagnostic lines and replace the real process start.
+var (
+	restartLog   = vtui.DebugLog
+	startRestart = func(cmd *exec.Cmd) (int, error) {
+		if err := cmd.Start(); err != nil {
+			return 0, err
+		}
+		return cmd.Process.Pid, nil
+	}
+)
+
+// launchRestart starts the new f4 and writes every step to debug.log: a
+// successful start is otherwise invisible, and "Restart" that sometimes does
+// not bring up a new copy (f4#1817) could not be told apart from a failed one.
+func launchRestart(executable string, args []string, workingDir string) error {
+	cmd := restartCommand(executable, args, workingDir)
+	restartLog("UPDATER: restarting %s %q (dir %q)", executable, args, workingDir)
+	pid, err := startRestart(cmd)
+	if err != nil {
+		restartLog("UPDATER: restart failed: %v", err)
+		return fmt.Errorf("cannot restart the updated f4: %w", err)
+	}
+	restartLog("UPDATER: restart started pid=%d", pid)
+	return nil
+}
+
 func startUpdatedF4() error {
 	executable, err := update.Executable()
 	if err != nil {
+		restartLog("UPDATER: restart failed: %v", err)
 		return fmt.Errorf("cannot locate the updated f4 executable: %w", err)
 	}
 	workingDir, err := os.Getwd()
 	if err != nil {
+		restartLog("UPDATER: restart failed: %v", err)
 		return fmt.Errorf("cannot preserve the working directory: %w", err)
 	}
-	cmd := restartCommand(executable, os.Args[1:], workingDir)
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("cannot restart the updated f4: %w", err)
-	}
-	return nil
+	return launchRestart(executable, os.Args[1:], workingDir)
 }
 
 func performUpdate(pf *panel.PanelsFrame, cand update.Candidate) {
@@ -197,6 +241,13 @@ func performUpdate(pf *panel.PanelsFrame, cand update.Candidate) {
 
 		if err := update.Install(data, cand.ArchiveKind); err != nil {
 			return fmt.Errorf("failed to extract/install update: %w\n(Close other f4 instances, check Task Manager for ghost f4 processes, or try running as admin/root)", err)
+		}
+
+		// A build that does not start here is not kept: the error path below
+		// puts this one back, which can still fetch the fix.
+		updateProgress("Checking the new build...", -1)
+		if err := update.CheckInstalled(); err != nil {
+			return fmt.Errorf("%w\nThe previous build has been put back.", err)
 		}
 
 		return nil

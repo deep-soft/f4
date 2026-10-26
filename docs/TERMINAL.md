@@ -2,6 +2,8 @@
 
 The built-in terminal in `f4` is one of its most complex components. This document serves as a comprehensive guide for human developers and AI assistants. It explains the fundamental challenges of cross-platform terminal emulation (specifically Windows ConPTY), analyzes how industry-leading terminal emulators solve them, and justifies the final architectural design chosen for `f4`.
 
+> Stray text, stray paths or stray line feeds in the terminal, and the shell's directory following the panel: read `docs/TERMINAL_JUNK_LOG.md` in full first.
+
 ## 0. Philosophy: why this component exists at all
 
 far2l proved, by existing, several hypotheses nobody had even ventured before
@@ -111,7 +113,7 @@ Before finalizing the `f4` architecture, we analyzed the source code of the most
 3.  **Soft Wrap Detection:** If text hits the right edge of the viewport, the `WrapFlags[y]` boolean is set to `true` for that row.
 4.  **GridHistory (The Staging Area):** When a line is pushed off the top of the Active Grid (due to scrolling or vertical shrink), it is not immediately serialized. Instead, it enters a `GridHistory` buffer (up to 2000 lines). This allows instant, lossless restoration of the screen when the terminal window is enlarged vertically.
 5.  **Extrusion (Linearization):** When the `GridHistory` overflows, the oldest lines are stripped of trailing spaces and permanently serialized into `f4`'s internal `PieceTable` byte stream.
-6.  **Reconstruction:** To view the log (`Ctrl+O`), `f4` simply concatenates: `PieceTable` + `GridHistory` + `ActiveGrid`.
+6.  **Reconstruction:** To view the log (`Ctrl+O`, then `F3`), `f4` concatenates `PieceTable` + `GridHistory` + `ActiveGrid` and inserts SGR colour changes from the saved cell attributes. The viewer consumes those sequences without displaying them as text.
 
 ### Concrete Arguments for VTE Mirror:
 1.  **Domain-Specific Optimization:** `f4` is a file manager, not just a terminal emulator. It already possesses a highly optimized, zero-allocation `PieceTable` engine used for its Editor and Viewer. Extruding the terminal log directly into a `PieceTable` allows the internal Viewer (`F3`) to open a 10-gigabyte terminal log instantly without allocating memory for millions of `Cell` structs.
@@ -119,7 +121,7 @@ Before finalizing the `f4` architecture, we analyzed the source code of the most
     re-wraps the primary screen and `GridHistory` (`reflowResizeLocked` in
     `internal/terminal/view_reflow.go`) for the local shell on Unix, and on
     Windows when the shell runs in the downloaded ConPTY package, which passes
-    long lines through (`CONPTY_LINE_WRAP_FINDINGS.md`). Only rows the view
+    long lines through (unxed/f4#1687). Only rows the view
     wrapped itself are joined; a line the stream ended stays ended at every
     width. Output of remote shells, the in-box ConPTY and the alternate screen
     are not reflowed. A height-only change never reflows: it moves rows
@@ -189,6 +191,25 @@ of `ResizeConsole`, `false` in `ShellModeHost`, where the overlay sits *below*
 the mirrored grid and injecting anything would desync the mirror from the real
 host terminal. The alternate screen and muted mirrors are skipped as well.
 
+### The reserved keybar row during a command
+
+Own-terminal mode keeps the configured keybar row outside the PTY viewport
+while a command runs, avoiding a resize that could make the shell redraw its
+prompt. The keybar itself is hidden. `PanelsFrame.Show` paints the uncovered
+row with `terminal.DefaultTermAttr`, using terminal rendering rather than UI
+overlay color binding, so stale UI backgrounds do not remain below the output.
+Alternate-screen applications occupy the last row and are not covered by this
+fill. Host-console overlays are handled separately.
+
+In search-first navigation mode, hiding panels temporarily focuses the visible
+command-line edit. Workspace focus events restore that edit focus while the
+panels remain hidden, so the edit's caret replaces the terminal's native caret.
+The saved panel/command navigation target is retained and restored when panels
+are shown again.
+Enter's default policy may reset that saved target to the panel even while
+panels are hidden. `SetCommandLineFocus` keeps the active console edit focused
+in that case, so the empty edit restores its caret after command completion.
+
 ### Known bug: keyboard protocol modes outlive the shell that asked for them
 
 `TerminalView.Win32InputMode` and `TerminalView.KittyFlags` are set by `DECSET`
@@ -213,6 +234,10 @@ the modes die with the session that set them. What is still not scoped is a
 panel switching between two live shells: the modes of the one being left stay
 on for the one being entered. Doing that properly means keeping the modes per
 session rather than per `TerminalView`.
+
+### The shell's kitty flags are scoped to its prompt (f4#1693)
+
+For a fresh local shell f4 turns on the kitty keyboard protocol's disambiguate flag itself (`KittyEnableDisambiguateSeq`), so that Ctrl+Tab can be told from Tab at the prompt. A bare readline-based shell does not ask for it, and neither does what it runs: `cat` or `ping` are not told that keys now arrive as `CSI u`, so Ctrl+C reached them as `CSI 99;5u` and was printed instead of interrupting. With the shell's OSC 133 marks the flags are now scoped to the prompt: `OSC 133;C` (a command starts) saves the flags and clears them, `OSC 133;D` (it ended) restores the shell's own and drops whatever the command left switched on. A program that speaks the protocol (far2l) asks for it itself after it started, so it keeps working. A shell without OSC 133 marks gets no such scoping: the flag stays on for the whole session. The key code of a Ctrl+letter is the letter (`CSI 99;5u` for Ctrl+C), never the control character (`3`); Ctrl+I, Ctrl+M and Ctrl+H keep the codes of Tab, Enter and Backspace.
 
 3.  **ConPTY Isolation:** ConPTY frequently forces full screen redraws. The VTE Mirror restricts ConPTY's chaos to a fixed-size sandbox (the viewport). The permanent log is immune to cursor-jumping artifacts because lines are only saved when they are mathematically guaranteed to be finished (pushed off the top).
 3.  **Golang GC Efficiency:** Go's Garbage Collector handles large contiguous byte slices (`PieceTable` chunks) orders of magnitude better than deep hierarchies of small, pointer-heavy objects (`[]Cell` for infinite scrollback).
@@ -368,7 +393,7 @@ Read this list before concluding that something is broken.
     cursor rule above, a shell prompt that lands on the last row of an image is
     invisible rather than punched through. Fixing it properly means either a
     negative z index, which vtui cannot express yet (see the entry in
-    `IMAGES_PLAN.md` section 8), or per-row image slices of the kind Windows
+    unxed/f4#1685 section 8), or per-row image slices of the kind Windows
     Terminal keeps.
 *   **No byte of child output is ever held back, and that shapes a heuristic.**
     `exciseWindowsSync` hides the background `cd` command that keeps the panel
@@ -424,3 +449,21 @@ not an acceptance oracle. The pinned-host gate in `tools/conptyreconcile` and
 the documents around it (`PINNED_CONSOLE.md`, `CONPTY_GATE_REQUIREMENTS.md`)
 describe the 1.12 direction that was set aside; they stay as the record and
 as a fallback.
+
+## Local shell startup on macOS
+
+The persistent local panel shell starts as a login shell on macOS (`-l`).
+The PTY makes it interactive. This lets the shell apply its normal startup
+sequence, including zsh's `.zprofile` before `.zshrc`, even when f4 starts
+from the Dock with a minimal inherited environment. The shell itself resolves
+startup files (including `ZDOTDIR`); f4 does not source them manually or add
+package-manager paths.
+
+Other platforms retain their existing startup arguments. Generic PTY process
+launches and individual `shell -c` commands are unchanged; login profiles run
+once per persistent shell, not once per command. Existing shell selection and
+compatibility fallbacks remain unchanged.
+
+`TestPanelsFrameMacShellLoadsLoginProfile` captures the actual panel startup
+arguments and launches a real zsh PTY with isolated startup files and a minimal
+PATH, verifying interactive login mode and profile ordering.

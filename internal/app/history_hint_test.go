@@ -12,6 +12,7 @@ import (
 
 	"github.com/unxed/f4/internal/history"
 	"github.com/unxed/f4/internal/i18n"
+	"github.com/unxed/f4/internal/terminal"
 	"github.com/unxed/f4/internal/testutil"
 	"github.com/unxed/f4/internal/theme"
 	"github.com/unxed/vtinput"
@@ -25,10 +26,14 @@ func waitForHistoryClipboard(t *testing.T, want string) string {
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if got := vtui.GetClipboard(); got == want {
+			// The worker sets the clipboard before it finishes reading the global
+			// FrameManager; join it before the next test replaces the manager.
+			terminal.WaitForAsyncClipboard()
 			return got
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+	terminal.WaitForAsyncClipboard()
 	return vtui.GetClipboard()
 }
 
@@ -174,6 +179,17 @@ func TestActionFoldersHistoryInsertPersistsLock(t *testing.T) {
 	if len(records) != 2 || !records[0].Lock {
 		t.Fatalf("Shift+Del removed locked folder: %#v", records)
 	}
+}
+
+// The two tests in the order a shuffled run once put them in: Show's
+// auto-refresh check in the sudo-folder test queued a panel reload it never
+// ran, the next test ran it while its own folder history was installed, and
+// the reload put the sudo test's folder at the top of that history -- where
+// Insert then put the lock. Both failed passes of race shard 0 (-cpu 1,4) on
+// main's run for #2195 were this.
+func TestFolderHistoryLockAfterTheSudoFolderTest(t *testing.T) {
+	t.Run("sudo-only folder", TestPanelsFrame_SudoOnlyFolderSyncIsSentOnce)
+	t.Run("folder history lock", TestActionFoldersHistoryInsertPersistsLock)
 }
 
 type stubHistoryProvider map[string][]string

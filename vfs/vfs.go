@@ -8,6 +8,7 @@ import (
 	"os"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/unxed/vtinput"
@@ -15,6 +16,29 @@ import (
 )
 
 var CustomConfigDir string
+
+type streamReadContextKey struct{}
+
+// WithStreamRead asks a VFS provider to preserve a member as a
+// reader-backed handle when that is possible. Providers may ignore the hint
+// and keep their existing materialization or format-specific path.
+func WithStreamRead(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, streamReadContextKey{}, true)
+}
+
+// StreamReadRequested reports whether a VFS open is part of a reader-backed
+// provider composition. It is a hint, not a guarantee that the returned
+// handle has cheap random access.
+func StreamReadRequested(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	requested, _ := ctx.Value(streamReadContextKey{}).(bool)
+	return requested
+}
 
 // App defines the interface for plugin-to-core UI interactions.
 type App interface {
@@ -107,16 +131,27 @@ type VFSItem struct {
 	// the platform reports one reliably: always on native Windows
 	// (GetFileAttributesEx's CreationTime), and on macOS/FreeBSD/NetBSD
 	// (syscall.Stat_t's Birthtimespec). Classic Unix stat(2) has no portable
-	// birth time at all — Linux would need statx(2) with STATX_BTIME, which
+	// birth time at all — Linux needs statx(2) with STATX_BTIME, which
 	// not every filesystem populates even then, and paying for an extra
 	// syscall per directory entry just to attempt it is a bigger tradeoff
-	// than this field is meant to make (f4#1404); OpenBSD, DragonFly,
+	// than this field is meant to make (f4#1404): the attributes dialog asks
+	// for it on demand instead (ReadBirthTime, f4#1817); OpenBSD, DragonFly,
 	// Solaris and illumos leave it unset for the same reason. Zero value
 	// with MetadataBTime unset means "not available", not "epoch".
-	BTime    time.Time
+	BTime time.Time
+	// SetBTime asks SetAttributes to write BTime as the creation time, where
+	// the platform can (OSVFS.SupportsSetBTime). Only an explicit edit of the
+	// Created field sets it: a plain item read from a listing carries a BTime
+	// too, and writing that back on every attribute change would be noise.
+	SetBTime bool
 	UnixMode uint32 // Raw numeric mode for chmod
-	Uid, Gid int    // Ownership
-	WinAttrs uint32 // Windows file attributes
+	// SetUnixMode asks SetAttributes to write UnixMode even when it is 000.
+	// Without it a zero mode means "leave the mode alone", which the copy
+	// relies on; the attributes dialog sets it, so removing the last
+	// permission of a file (-r-------- to ----------) is applied (f4#1981).
+	SetUnixMode bool
+	Uid, Gid    int    // Ownership
+	WinAttrs    uint32 // Windows file attributes
 	// Nlink is the number of hard links to the file (far3's "LN" panel
 	// column). 1 for an ordinary file with no extra links.
 	Nlink uint64
@@ -140,6 +175,22 @@ type VFSCapabilities struct {
 	// middle of a cp is a half-copied file. Default false, so a backend
 	// opts in only once its write path has actually been exercised.
 	HasWrite bool
+}
+
+// ArchiveContentsVFS marks a backend that shows the contents of an archive
+// file. Copying out of it is unpacking and copying into it is packing, and
+// the progress window says so ("Extracting", "Archiving"). Having a parent to
+// go back to is not enough: an sftp or ftp connection and a phone have one
+// too, and copying from them is copying (nz256, f4#1894).
+type ArchiveContentsVFS interface {
+	ShowsArchiveContents() bool
+}
+
+// ShowsArchiveContents reports whether v is an ArchiveContentsVFS that says
+// so.
+func ShowsArchiveContents(v VFS) bool {
+	a, ok := v.(ArchiveContentsVFS)
+	return ok && a.ShowsArchiveContents()
 }
 
 // ConcurrentVFS marks a backend whose independent VFS calls may run at the
@@ -391,6 +442,23 @@ type OptimisticPathSetter interface {
 // extensions. Returning an empty string asks the host to use Base(srcPath).
 type TransferNameProvider interface {
 	TransferName(srcPath string, dst VFS) string
+}
+
+// TransferContentProvider lets a source VFS hand over, for a copy into
+// another file system, the whole content of the one file to create for an
+// item, a directory included: the registry exports a key with all its
+// subkeys as one .reg file (f4#242). ok false copies the item as it is; the
+// name of the file comes from TransferNameProvider.
+type TransferContentProvider interface {
+	TransferContent(ctx context.Context, srcPath string, dst VFS) (content []byte, ok bool, err error)
+}
+
+// TransferContentImporter takes back, for an item whose content a
+// TransferContentProvider handed over as one file, that file after it was
+// edited, and applies it to the item: F4 on a registry key edits the key as
+// its .reg export and saving imports the edited text (f4#242).
+type TransferContentImporter interface {
+	ImportContent(ctx context.Context, srcPath string, content []byte) error
 }
 
 // ShareRole is the effective access granted by a share link. Providers expose
@@ -734,9 +802,8 @@ type FindQuery struct {
 	// Limit caps the number of hits; zero leaves it to the file system.
 	Limit int
 	// Progress, when non-nil, is called periodically while the search
-	// runs — file systems that support it (currently FISH+ against a
-	// Windows peer) report the last path the walk visited and running
-	// counters, so a dialog can show real-time state instead of a
+	// runs — file systems that support it report the last path the walk
+	// visited and running counters, so a dialog can show real-time state instead of a
 	// spinner. Called on the goroutine that drives FindFiles; the
 	// callback must not block. A file system that has no progress to
 	// report simply never calls it, which is what the interface's
@@ -746,6 +813,12 @@ type FindQuery struct {
 
 // FindProgress is a checkpoint reported by an in-flight tree search.
 type FindProgress struct {
+	// DirectoryTotalKnown distinguishes a known empty root from a backend
+	// that cannot estimate the remaining work. Counts cover direct children
+	// of the search root; a child completes after its entire subtree.
+	DirectoryTotalKnown bool
+	CompletedDirs       int64
+	TotalDirs           int64
 	// Scanned is how many entries the walk has visited so far.
 	Scanned int64
 	// Found is how many entries have matched so far.
@@ -756,11 +829,19 @@ type FindProgress struct {
 }
 
 // FileFinder is implemented by a file system that can walk a tree on its own
-// side. Like LineIndexer it is an optional interface: a local file system is
-// no faster for it, so only the ones that gain from it carry it, and a
-// caller that does not find it walks the tree itself as before.
+// side. It is optional: local implementations can keep rejected metadata lazy,
+// while remote implementations avoid downloading candidates. Callers without
+// an accelerated finder walk the tree through VFS operations.
 type FileFinder interface {
 	FindFiles(ctx context.Context, dir string, q FindQuery) ([]FoundEntry, error)
+}
+
+// StreamingFileFinder delivers hits before the tree search completes. The
+// callback runs synchronously on the search goroutine and must not retain
+// mutable backend state or perform UI operations. Cancellation may leave a
+// partial result set. ErrFindOptionsUnsupported must precede any emitted hit.
+type StreamingFileFinder interface {
+	FindFilesStream(ctx context.Context, dir string, q FindQuery, onFound func(FoundEntry)) error
 }
 
 // ErrFindOptionsUnsupported tells a caller that a server-side finder cannot
@@ -978,6 +1059,24 @@ type HistoryPathProvider interface {
 	NavigateHistoryEntry(ref string) bool
 }
 
+// BookmarkPathProvider lets a VFS name the address a folder bookmark or a
+// drive-menu link made on it stores, when GetPath() is not an address the
+// host can reopen. A NetFox session's GetPath() is the directory on the
+// server, which a bookmark stored raw would later take for a local one; the
+// address of the saved connection and that directory (net://<name>/<dir>) is
+// what brings the panel back. The panel asks before it stores a bookmark
+// (Ctrl+Shift+<digit>, Ins in the bookmarks dialog) or a link (Ins in the
+// drive menu), and nowhere else: saved sessions and folder history keep their
+// own rules, so a start of f4 never opens a connection on its own.
+type BookmarkPathProvider interface {
+	// BookmarkPath returns the address to store for the panel's current
+	// location. cursor is the name of the entry under the panel cursor, or
+	// "" when there is none: a list of connections uses it to make the
+	// bookmark of the connection the cursor is on without opening it. ok is
+	// false when GetPath() is the address to store after all.
+	BookmarkPath(cursor string) (address string, ok bool)
+}
+
 type ReadAtCloser interface {
 	ReadAt(ctx context.Context, p []byte, off int64) (n int, err error)
 	Read(ctx context.Context, p []byte) (n int, err error)
@@ -1117,13 +1216,47 @@ func WithoutElevation(ctx context.Context) context.Context {
 }
 
 // ElevationAllowed reports whether a refused call made with ctx may be
-// retried through sudo.
+// retried through sudo: not when the caller ruled it out, and not once the
+// password was refused earlier in the same operation (WithElevationScope).
 func ElevationAllowed(ctx context.Context) bool {
 	if ctx == nil {
 		return true
 	}
-	off, _ := ctx.Value(noElevationKeyType{}).(bool)
-	return !off
+	if off, _ := ctx.Value(noElevationKeyType{}).(bool); off {
+		return false
+	}
+	if scope := elevationScopeOf(ctx); scope != nil && scope.declined.Load() {
+		return false
+	}
+	return true
+}
+
+type elevationScopeKeyType struct{}
+
+// elevationScope is one operation the user started: a size count (F3, the
+// quick view), a copy, a search. Once the sudo password is refused inside
+// it, the rest of the operation goes on without elevation and does not ask
+// again, however long it runs; the next operation asks once more (f4#1998).
+type elevationScope struct {
+	declined atomic.Bool
+}
+
+// WithElevationScope starts an operation scope in ctx, or keeps the one
+// ctx already belongs to, so that an operation made of several scans stays
+// one operation.
+func WithElevationScope(ctx context.Context) context.Context {
+	if elevationScopeOf(ctx) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, elevationScopeKeyType{}, &elevationScope{})
+}
+
+func elevationScopeOf(ctx context.Context) *elevationScope {
+	if ctx == nil {
+		return nil
+	}
+	scope, _ := ctx.Value(elevationScopeKeyType{}).(*elevationScope)
+	return scope
 }
 
 type ProgressCallback func(msg string, percent int)

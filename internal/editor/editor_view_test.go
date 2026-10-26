@@ -977,6 +977,92 @@ func TestEditorView_WordWrapScrolling(t *testing.T) {
 	}
 }
 
+func TestEditorView_WheelScrollsViewBeforeMovingCursor(t *testing.T) {
+	vtui.FrameManager.Init(vtui.NewSilentScreenBuf())
+
+	var text strings.Builder
+	for i := 0; i < 12; i++ {
+		if i > 0 {
+			text.WriteByte('\n')
+		}
+		fmt.Fprintf(&text, "line %d", i)
+	}
+
+	ev := NewEditorView(piecetable.New([]byte(text.String())), nil, "test.txt")
+	defer ev.Close()
+	ev.SetPosition(0, 0, 79, 3)
+	ev.Engine.SetWidth(80)
+	ev.CursorLine = 0
+	ev.CursorPos = 0
+	ev.EnsureCursorVisible()
+
+	if !ev.scrollWheelLines(2) {
+		t.Fatal("initial wheel movement was not reported")
+	}
+	if ev.ScrollTopRow != 2 || ev.CursorLine != 2 {
+		t.Fatalf("after initial wheel: top=%d cursor=%d, want top=2 cursor=2", ev.ScrollTopRow, ev.CursorLine)
+	}
+
+	if !ev.scrollWheelLines(20) {
+		t.Fatal("wheel movement to the end was not reported")
+	}
+	if ev.ScrollTopRow != 9 || ev.CursorLine != 11 {
+		t.Fatalf("at the end: top=%d cursor=%d, want top=9 cursor=11", ev.ScrollTopRow, ev.CursorLine)
+	}
+
+	if !ev.scrollWheelLines(-20) {
+		t.Fatal("wheel movement back to the start was not reported")
+	}
+	if ev.ScrollTopRow != 0 || ev.CursorLine != 0 {
+		t.Fatalf("at the start: top=%d cursor=%d, want top=0 cursor=0", ev.ScrollTopRow, ev.CursorLine)
+	}
+}
+
+func TestEditorView_WheelScrollKeepsSelection(t *testing.T) {
+	vtui.FrameManager.Init(vtui.NewSilentScreenBuf())
+
+	var text strings.Builder
+	for i := 0; i < 12; i++ {
+		if i > 0 {
+			text.WriteByte('\n')
+		}
+		fmt.Fprintf(&text, "line %d", i)
+	}
+
+	ev := NewEditorView(piecetable.New([]byte(text.String())), nil, "test.txt")
+	defer ev.Close()
+	ev.SetPosition(0, 0, 79, 3)
+	ev.Engine.SetWidth(80)
+	ev.CursorLine = 1
+	ev.CursorPos = len("line 1")
+	ev.SelActive = true
+	ev.SelAnchorOffset = 0
+	ev.EnsureCursorVisible()
+
+	minBefore, maxBefore := ev.GetSelectionRange()
+	if !ev.scrollWheelLines(2) {
+		t.Fatal("selection wheel movement was not reported")
+	}
+	minAfter, maxAfter := ev.GetSelectionRange()
+	if ev.ScrollTopRow != 2 {
+		t.Fatalf("selection wheel top=%d, want 2", ev.ScrollTopRow)
+	}
+	if ev.CursorLine != 1 || ev.CursorPos != len("line 1") {
+		t.Fatalf("selection wheel moved cursor to line=%d pos=%d", ev.CursorLine, ev.CursorPos)
+	}
+	if minAfter != minBefore || maxAfter != maxBefore {
+		t.Fatalf("selection changed from [%d:%d] to [%d:%d]", minBefore, maxBefore, minAfter, maxAfter)
+	}
+
+	if !ev.scrollWheelLines(-2) {
+		t.Fatal("selection wheel movement back was not reported")
+	}
+	minAfter, maxAfter = ev.GetSelectionRange()
+	if ev.ScrollTopRow != 0 || minAfter != minBefore || maxAfter != maxBefore {
+		t.Fatalf("selection changed while scrolling back: top=%d range=[%d:%d]", ev.ScrollTopRow, minAfter, maxAfter)
+	}
+}
+
 func TestEditorView_WordWrapInfiniteLoop(t *testing.T) {
 	// Text with wide character
 	Pt := piecetable.New([]byte("A世B"))
@@ -5561,6 +5647,40 @@ func TestEditorView_MouseSelection_Release(t *testing.T) {
 	}
 }
 
+func TestEditorView_MouseSelection_ReleaseKeepsDraggedSelection(t *testing.T) {
+	vtui.FrameManager.Init(vtui.NewSilentScreenBuf())
+	Pt := piecetable.New([]byte("data to copy"))
+	ev := NewEditorView(Pt, nil, "")
+	defer ev.Close()
+	ev.SetPosition(0, 0, 80, 24)
+
+	ev.ProcessMouse(&vtinput.InputEvent{
+		Type: vtinput.MouseEventType, KeyDown: true,
+		MouseX: 0, MouseY: 1, ButtonState: vtinput.FromLeft1stButtonPressed,
+	})
+
+	// X11/Konsole can report drag motion without the held-button bit.
+	ev.ProcessMouse(&vtinput.InputEvent{
+		Type: vtinput.MouseEventType, KeyDown: false,
+		MouseX: 4, MouseY: 1, MouseEventFlags: vtinput.MouseMoved,
+	})
+	ev.ProcessMouse(&vtinput.InputEvent{
+		Type: vtinput.MouseEventType, KeyDown: false,
+		MouseX: 4, MouseY: 1,
+	})
+
+	if ev.mouseSelecting {
+		t.Fatal("linear mouse gesture should be released")
+	}
+	if !ev.SelActive {
+		t.Fatal("dragged selection should remain active after mouse release")
+	}
+	min, max := ev.GetSelectionRange()
+	if min != 0 || max != 4 {
+		t.Fatalf("dragged selection range = %d:%d, want 0:4", min, max)
+	}
+}
+
 // TestEditorView_InsertTextAtCursor covers the shared insert path
 // the new Ctrl+[/Ctrl+]/Ctrl+Enter shortcuts use — appends bytes
 // at cursor, updates line index, advances cursor by len(data).
@@ -5913,6 +6033,46 @@ func TestWrapMarkNeedsOverlay(t *testing.T) {
 			// The two helpers must never both fire for the same row.
 			if got && shouldDrawWrapMark(tc.fIdx, tc.fragCount, tc.startX, tc.maxX) {
 				t.Errorf("wrapMarkNeedsOverlay and shouldDrawWrapMark both true for (%d, %d, %d, %d)", tc.fIdx, tc.fragCount, tc.startX, tc.maxX)
+			}
+		})
+	}
+}
+
+// A paste keeps its line breaks whatever the terminal sent for them: CR (the
+// Enter key), LF (as a character, or as the Ctrl+J of the driver) and CRLF are
+// each one break (docs/FAR2L_COMPAT.md, B-06; unxed/f4#2156).
+func TestEditorView_PasteLineBreaks(t *testing.T) {
+	cr := &vtinput.InputEvent{Type: vtinput.KeyEventType, KeyDown: true, Char: '\r', VirtualKeyCode: vtinput.VK_RETURN}
+	lfChar := &vtinput.InputEvent{Type: vtinput.KeyEventType, KeyDown: true, Char: '\n'}
+	lfCtrlJ := &vtinput.InputEvent{Type: vtinput.KeyEventType, KeyDown: true, VirtualKeyCode: vtinput.VK_J, ControlKeyState: vtinput.LeftCtrlPressed}
+	key := func(r rune) *vtinput.InputEvent {
+		return &vtinput.InputEvent{Type: vtinput.KeyEventType, KeyDown: true, Char: r}
+	}
+	cases := []struct {
+		name string
+		keys []*vtinput.InputEvent
+		want string
+	}{
+		{"CR", []*vtinput.InputEvent{key('a'), cr, key('b'), cr, key('c')}, "a\nb\nc"},
+		{"LF as a character", []*vtinput.InputEvent{key('a'), lfChar, key('b')}, "a\nb"},
+		{"LF as Ctrl+J", []*vtinput.InputEvent{key('a'), lfCtrlJ, key('b'), lfCtrlJ, key('c')}, "a\nb\nc"},
+		{"CRLF", []*vtinput.InputEvent{key('a'), cr, lfCtrlJ, key('b'), cr, lfChar, key('c')}, "a\nb\nc"},
+		{"empty lines survive", []*vtinput.InputEvent{key('a'), lfCtrlJ, lfCtrlJ, key('b')}, "a\n\nb"},
+		{"indentation is kept", []*vtinput.InputEvent{key('a'), lfCtrlJ, key(' '), key(' '), key('b'), lfCtrlJ, key(' '), key(' '), key(' '), key(' '), key('c')}, "a\n  b\n    c"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			Pt := piecetable.New(nil)
+			ev := NewEditorView(Pt, nil, "")
+			defer ev.Close()
+			ev.SetPosition(0, 0, 79, 24)
+			ev.ProcessKey(&vtinput.InputEvent{Type: vtinput.PasteEventType, PasteStart: true})
+			for _, k := range c.keys {
+				ev.ProcessKey(k)
+			}
+			ev.ProcessKey(&vtinput.InputEvent{Type: vtinput.PasteEventType, PasteStart: false})
+			if got := Pt.String(); got != c.want {
+				t.Fatalf("paste of %s: the text is %q, want %q", c.name, got, c.want)
 			}
 		})
 	}

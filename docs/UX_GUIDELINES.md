@@ -52,11 +52,70 @@ The built-in help pages for key bindings are generated from the same registry, s
    reading. Search the frame stack instead.
 5. **Do not add a hardcoded key handler** in any `ProcessKey`. If the
    key must lose to a modal input state (fast find, autocomplete),
-   extend that frame's `VetoActionKey` instead.
+   extend that frame's `VetoActionKey` instead. When a frame really has
+   to handle a key itself (Enter in the panels, F3 in the focused quick
+   view, a vtui fallback), declare the key as `NativeKeys` of the action
+   that does the same thing, `NativeKeyAliases` for the variants with
+   extra modifiers, and `NativeKeysFirst` when the frame takes the key
+   before the hotkey table. See "Keys a frame handles itself" below.
 6. **Tests**: drive keys through the `pressKey` test helper (filter →
    ProcessKey), never through a bare `ProcessKey` call for action keys.
    Menus, KeyBar labels and the generated help topics pick the new
    action up for free — assert them instead of duplicating key tables.
+
+### 0.2. Keys a Frame Handles Itself
+
+Every key f4 reacts to is known to the Hotkey Configurator. A configurable
+key is a binding there; a key some frame handles in its own code is a
+read-only row, taken from the `NativeKeys` and `NativeKeyAliases` of the
+action that does the same thing. That is what lets the user see every key,
+even one no binding can move, and what lets a feature that picks a key of its
+own (a drive-menu link's global hot key, f4#2171) know the key is taken.
+
+A key the user gives to something other than a command is a row as well: the
+global hot key of a drive-menu link is listed as `Link "<name>"`, and Assign
+there opens the editor that owns it (the link dialog) instead of the area and
+key windows. A feature that adds keys of its own adds its rows to the
+configurator (`buildHotkeyRows`), and the configurator asks before a command
+takes such a key, if the feature would win it.
+
+* **`NativeKeys`** are the keys menus, the KeyBar and the command palette
+  advertise. A condition after a colon says when the key works
+  (`F3:QuickViewFocused`); the conditions live in
+  `internal/panel/hotkey_conditions.go`.
+* **`NativeKeyAliases`** are variants the frame accepts because it does not
+  look at every modifier: vtui forks a workspace on N with Ctrl held whatever
+  else is held. The configurator lists them; menus and the palette do not.
+* **`NativeKeysFirst`** says the frame takes the keys before the hotkey
+  table, in their state, so a binding on the same key does not replace them
+  and both rows are shown. Without it a binding wins, as it does over vtui's
+  fallbacks and over the numbered bookmark keys.
+* The action's handler does what the key does. For a key of the panels it
+  presses the key (`PanelsFrame.PressNativeKey`): the key is the definition
+  of the action.
+* A focused alternative panel (player, AI chat) names the keys it takes ahead
+  of the hotkey table with `OwnsKey`; `PanelsFrame.VetoActionKey` asks it.
+* A focused alternative panel with no file under a cursor (info, quick view,
+  player, AI chat) never lets a file key (F3 to F8, Ins, Del, with Shift too)
+  reach the file panel hidden behind it, neither through the hotkey table nor
+  through the frame's own chain. The folder tree and panel plugins are lists
+  of their own and keep those keys (`altPanelListsFiles`).
+
+`cmd/f4/key_inventory_test.go` enforces this. It takes an AST inventory of the
+keys every production function compares a key event against (a
+`vtinput.VK_` constant, a character or number compared with `VirtualKeyCode`,
+a character compared with `Char`), and every function needs an audit entry:
+the chords it handles, each declared by an action of its area, and the keys it
+only uses as widget navigation. A key added to or removed from a function
+fails the test until the audit says what it does. vtui's frame manager and
+its input line, which f4's command line is, are audited from the vtui module
+itself, so a vtui update that adds a shortcut fails too.
+
+The functions not audited yet are frozen in `tools/key_inventory_baseline.txt`,
+which may only shrink: a function there may lose keys or disappear, never
+gain a key, and a new function must be audited. After cleaning one up,
+regenerate it with
+`F4_UPDATE_KEY_INVENTORY_BASELINE=1 go test -run TestKeyInventory ./cmd/f4`.
 
 ### 1. The Four Tiers of Navigation
 
@@ -106,6 +165,14 @@ Hotkeys provide the fastest way to activate a specific function.
 *   `F1`: Opens the help topic associated with the currently focused element.
 *   **Mouse:** Click-and-drag on the top border moves the window. Click-and-drag on the bottom-right corner resizes it.
 
+Select Group, Deselect Group and New File share a compact six-row input dialog:
+prompt, input, full-width separator and centered buttons occupy consecutive
+rows inside the frame. The minimum width is 30 cells. Screen resizing adjusts
+the width; corner dragging changes only the width and preserves the height.
+New File uses the same width calculation on opening and screen resizing:
+`min(screenWidth, max(30, screenWidth/2))`. It keeps its empty initial input,
+path hints and `NewEdit` history. Select/Deselect Group open 40 cells wide.
+
 #### Groups (`RadioGroup`, `CheckGroup`)
 
 *   **Interaction Model:** These components separate the concepts of *cursor* and *selection*.
@@ -146,7 +213,8 @@ File panels are a special, highly optimized version of a `Table`.
 *   `Up`/`Down`, `PgUp`/`PgDn`: Navigate vertically within the current column.
 *   `Left`/`Right`: Jump one full page (view height) up or down within the *current column*. If at the top/bottom, jump to the top/bottom of the adjacent column. **These keys do not change the active panel.**
 *   `Enter`: Enters a directory or executes a file.
-*   `Ctrl+Enter`: Inserts the selected filename into the command line.
+*   `Ctrl+Enter`: Inserts the selected filename into the command line. While command-line suggestions are open, it accepts the selected suggestion (or the first match) without executing the command.
+*   `Alt+F7`: When directories are explicitly marked, Find File shows "In selected folders", checked by default. It searches those directory trees; unchecking it searches the current directory tree. Marked files and the panel cursor alone do not enable the option.
 
 #### Menus (`MenuBar`, `VMenu`)
 
@@ -169,6 +237,13 @@ While `vtui` is keyboard-first, mouse interaction is designed to be consistent a
 *   **Right Click (Contextual):** In specific components like file panels, right-click can be used for secondary actions like multi-selection.
 *   **Wheel:** Scrolls the component under the cursor, regardless of focus.
 
+### 4. Live File Search (Alt+F7)
+
+Starting a search expands the parameters dialog immediately. The submitted mask, text and checkboxes stay at the top, frozen for the duration of the search; progress, results and result actions appear below them. Find and Cancel are replaced by the result actions. Hits appear in discovery order without resetting the selected row, focus or scroll position. The window displays the current path, counts and approximate progress when the provider knows the number of root subdirectories. The list uses the remaining space on an 80×25 terminal and grows when the window is resized or maximized. Searches started without a parameters dialog show a request summary instead.
+
+Pause, beside the progress percentage, suspends the search at its next progress/result checkpoint and becomes Resume. The title and current-path label reflect the paused state. Resume continues the same search and retains its results and selection. The button disappears after completion. Remote background jobs can continue on the server while the client is paused. The configurable `FindFile.Stop` action (default `Ctrl+Shift+F7`) still cancels the search and keeps its results open. Esc or Close cancels and closes it, including while paused. View (F3) and Edit (F4) remain available while searching or paused; Go to and Panel (F6) close and cancel, using the currently displayed results. F5 maximizes or restores the dialog. File actions are disabled while the list is empty. Completion, no matches and errors are shown in the same expanded dialog; errors retain partial results. Search history is saved when Find is pressed.
+
+Completed duplicate-search results use the same table without live search controls.
 By adhering to these rules, we aim to build TUI applications that are powerful, efficient, and a pleasure to use for both novice and expert users.
 ### Panel group headings
 

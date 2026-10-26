@@ -6,6 +6,7 @@ import (
 	"unicode"
 
 	"github.com/mattn/go-runewidth"
+	"github.com/unxed/f4/internal/frameborder"
 	"github.com/unxed/f4/internal/i18n"
 	"github.com/unxed/vtinput"
 	"github.com/unxed/vtui"
@@ -58,8 +59,33 @@ func ResetHelpState() {
 	helpSearchFrameShown, helpZoomFrameShown = false, false
 }
 
+// markdownSearchFrame is a formatted Markdown view (f4#1625): a help-engine
+// window over a topic of its own, which is not in the global help engine and
+// whose title is the file's, so the "Help:" convention below cannot find it.
+// It offers the same type-to-search as Help and reuses its matching and
+// highlighting; what does not fit a file viewer (the zoom button, F5, F3
+// meaning "close" while nothing is being searched) is left out.
+type markdownSearchFrame interface {
+	MarkdownSearchTopic() *vtui.HelpTopic
+}
+
+func isMarkdownSearchFrame(frame vtui.Frame) bool {
+	_, ok := frame.(markdownSearchFrame)
+	return ok
+}
+
 func HelpTopicForFrame(frame vtui.Frame) (string, *vtui.HelpTopic, bool) {
-	if frame == nil || vtui.GlobalHelpEngine == nil {
+	if frame == nil {
+		return "", nil, false
+	}
+	if md, ok := frame.(markdownSearchFrame); ok {
+		topic := md.MarkdownSearchTopic()
+		if topic == nil {
+			return "", nil, false
+		}
+		return topic.Name, topic, true
+	}
+	if vtui.GlobalHelpEngine == nil {
 		return "", nil, false
 	}
 	title := strings.TrimSpace(frame.GetTitle())
@@ -92,8 +118,9 @@ func HandleHelpSearchHotkey(e *vtinput.InputEvent) bool {
 		return false
 	}
 
+	markdown := isMarkdownSearchFrame(frame)
 	if e.Type == vtinput.MouseEventType {
-		if helpZoomButtonHit(frame, e) {
+		if !markdown && helpZoomButtonHit(frame, e) {
 			ToggleHelpZoom(frame)
 			return true
 		}
@@ -105,13 +132,18 @@ func HandleHelpSearchHotkey(e *vtinput.InputEvent) bool {
 	ctrl := (e.ControlKeyState & (vtinput.LeftCtrlPressed | vtinput.RightCtrlPressed)) != 0
 	alt := (e.ControlKeyState & (vtinput.LeftAltPressed | vtinput.RightAltPressed)) != 0
 	shift := (e.ControlKeyState & vtinput.ShiftPressed) != 0
-	if e.VirtualKeyCode == vtinput.VK_F5 && !shift && !ctrl && !alt {
+	if e.VirtualKeyCode == vtinput.VK_F5 && !shift && !ctrl && !alt && !markdown {
 		ToggleHelpZoom(frame)
 		return true
 	}
 
 	if (e.VirtualKeyCode == vtinput.VK_F3 && !ctrl && !alt) ||
 		(e.VirtualKeyCode == vtinput.VK_RETURN && ctrl && !alt) {
+		if markdown && (CurrentHelpSearch == nil || CurrentHelpSearch.Frame != frame || len(CurrentHelpSearch.Matches) == 0) {
+			// Nothing to step through: F3 is the viewer's "close", and the
+			// view itself answers it.
+			return false
+		}
 		MoveHelpSearch(frame, shift)
 		return true
 	}
@@ -228,6 +260,16 @@ func visibleHelpLine(line string) (string, bool) {
 	runes := []rune(line)
 	var out strings.Builder
 	for i := 0; i < len(runes); i++ {
+		// A Markdown topic escapes the characters that would be markup
+		// ('#', '~', '^') with a control character (vtui's helpLiteral): the
+		// one after it is text, and the escape itself is not drawn.
+		if runes[i] == '\x10' {
+			if i+1 < len(runes) {
+				i++
+				out.WriteRune(runes[i])
+			}
+			continue
+		}
 		switch runes[i] {
 		case '#':
 			continue
@@ -495,9 +537,20 @@ func drawHelpWindowControls(scr *vtui.ScreenBuf, frame vtui.Frame) {
 	if x2-x1 < 10 {
 		return
 	}
-	attr := scr.GetCell(x2, y1).Attributes
-	zoom := string(vtui.UIStrings.CloseBrackets[0]) + string(vtui.UIStrings.ZoomSymbol) + string(vtui.UIStrings.CloseBrackets[1])
-	closeButton := string(vtui.UIStrings.CloseBrackets[0]) + string(vtui.UIStrings.CloseSymbol) + string(vtui.UIStrings.CloseBrackets[1])
+	// The controls live on the top border, so take the colour from that
+	// border and not from whatever sits behind the frame: a window dragged
+	// past the top edge has no top row to sample, and GetCell answers an
+	// off-screen coordinate with a zero cell. When the top border is off
+	// the screen the controls would be drawn into cells nobody can see
+	// anyway.
+	attr, ok := frameborder.Attr(scr, x1, y1, x2, y1)
+	if !ok {
+		return
+	}
+	// vtui decides how a title button looks (brackets in the classic style,
+	// blank cells in the rounded one), the same as for every other window.
+	zoom := vtui.TitleButtonText(string(vtui.UIStrings.ZoomSymbol))
+	closeButton := vtui.TitleButtonText(string(vtui.EffectiveCloseSymbol()))
 	offset := helpControlOffset(frame)
 	// These are the standard BaseWindow control offsets when both buttons are
 	// visible. Drawing them here makes the zoom button visible on the first
@@ -526,7 +579,7 @@ func RenderHelpFrame(scr *vtui.ScreenBuf, frame vtui.Frame) {
 	if currentHelpZoom != nil && currentHelpZoom.frame == frame {
 		helpZoomFrameShown = true
 	}
-	if enableHelpZoom(frame) {
+	if !isMarkdownSearchFrame(frame) && enableHelpZoom(frame) {
 		defer drawHelpWindowControls(scr, frame)
 	}
 
@@ -551,7 +604,16 @@ func RenderHelpFrame(scr *vtui.ScreenBuf, frame vtui.Frame) {
 	}
 
 	x1, y1, x2, y2 := frame.GetPosition()
-	titleAttr := scr.GetCell((x1+x2)/2, y1).Attributes
+	// The hint is painted on the bottom border, but its colour comes from the
+	// frame's border wherever that border is still on screen: a Help window
+	// dragged past the top edge has no title row left to sample, and GetCell
+	// answers an off-screen coordinate with a zero cell, which used to draw
+	// the hint in black. With no border cell visible at all there is no
+	// frame on screen to decorate.
+	titleAttr, ok := frameborder.Attr(scr, x1, y1, x2, y2)
+	if !ok {
+		return
+	}
 	vtui.NewPainter(scr).DrawTitle(x1, y2, x2, helpHint(frame, searching), titleAttr)
 	if !searching {
 		return
@@ -660,12 +722,23 @@ func FinishHelpRender() {
 }
 
 func drawHelpSearchTitle(scr *vtui.ScreenBuf, frame vtui.Frame, TopicName, Query string) {
-	x1, y1, x2, _ := frame.GetPosition()
+	x1, y1, x2, y2 := frame.GetPosition()
 	// Sample the title drawn by HelpView so both foreground and background stay
-	// exactly as they were before search became active.
-	baseAttr := scr.GetCell((x1+x2)/2, y1).Attributes
+	// exactly as they were before search became active -- and sample it where
+	// the title row can still be read: a window dragged past the top edge has
+	// no row y1 on the screen, and GetCell answers a coordinate outside the
+	// buffer with a zero cell. Without a border cell there is no title row
+	// on screen to draw over either.
+	baseAttr, ok := frameborder.Attr(scr, x1, y1, x2, y2)
+	if !ok {
+		return
+	}
 	highlightAttr := vtui.SetRGBFore(baseAttr, vtui.GetRGBFore(vtui.Palette[vtui.ColHelpLink]))
-	cells := vtui.StringToCharInfo(" Help: "+TopicName+" [", baseAttr)
+	title := " Help: " + TopicName + " ["
+	if isMarkdownSearchFrame(frame) {
+		title = " " + strings.TrimSpace(frame.GetTitle()) + " ["
+	}
+	cells := vtui.StringToCharInfo(title, baseAttr)
 	cells = append(cells, vtui.StringToCharInfo(Query, highlightAttr)...)
 	cells = append(cells, vtui.StringToCharInfo("] ", baseAttr)...)
 	maxCells := x2 - x1 - 1

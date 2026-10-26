@@ -19,9 +19,11 @@ import (
 	"github.com/unxed/f4/internal/panel"
 	"github.com/unxed/f4/internal/paneltest"
 	"github.com/unxed/f4/internal/plughost"
+	"github.com/unxed/f4/internal/terminal"
 	"github.com/unxed/f4/internal/testutil"
 	"github.com/unxed/f4/internal/theme"
 	"github.com/unxed/f4/vfs"
+	"github.com/unxed/f4/vfs/hostmode"
 	"github.com/unxed/vtinput"
 	"github.com/unxed/vtui"
 )
@@ -241,7 +243,18 @@ func TestPanelsFrame_CtrlShiftArrowsOpenDriveMenuForPanelSide(t *testing.T) {
 				t.Fatal("Ctrl+Shift+Arrow was not handled")
 			}
 			menu := paneltest.FindDriveMenu(t)
-			menu.OnAction(0)
+			otherRow := -1
+			wantOther := strings.ReplaceAll(i18n.Msg("Panel.Other"), "&", "")
+			for i, item := range menu.Items {
+				if strings.TrimSpace(strings.ReplaceAll(item.Text, "&", "")) == wantOther {
+					otherRow = i
+					break
+				}
+			}
+			if otherRow < 0 {
+				t.Fatal("Other panel row not found in drive menu")
+			}
+			menu.OnAction(otherRow)
 			want := paths[1-tt.panelIdx]
 			if got := pf.Panels[tt.panelIdx].(*panel.FileSystemPanel).Vfs.GetPath(); got != want {
 				t.Fatalf("drive menu changed path %q, want panel %d to receive %q", got, tt.panelIdx, want)
@@ -372,7 +385,7 @@ func TestLayout_F4ActionDialogs_Validity(t *testing.T) {
 		setupPanel()
 		actionCopyMove(pf, false)
 		dlg := fm.GetTopFrame().(vtui.Container)
-		vtui.AssertLayout(t, dlg)
+		assertFileDialogLayout(t, dlg)
 		focusDlg, ok := fm.GetTopFrame().(dialogFocusContainer)
 		if !ok {
 			t.Fatal("copy dialog does not expose focus traversal")
@@ -385,7 +398,7 @@ func TestLayout_F4ActionDialogs_Validity(t *testing.T) {
 		setupPanel()
 		actionCopyMove(pf, true)
 		dlg := fm.GetTopFrame().(vtui.Container)
-		vtui.AssertLayout(t, dlg)
+		assertFileDialogLayout(t, dlg)
 		focusDlg, ok := fm.GetTopFrame().(dialogFocusContainer)
 		if !ok {
 			t.Fatal("move dialog does not expose focus traversal")
@@ -576,7 +589,7 @@ func TestPanelsFrame_KeyHandling(t *testing.T) {
 	}
 	pressKey(pf, &vtinput.InputEvent{Type: vtinput.KeyEventType, KeyDown: true, VirtualKeyCode: vtinput.VK_RETURN, ControlKeyState: vtinput.LeftCtrlPressed})
 
-	expectedName := pf.Panels[0].GetSelectedName()
+	expectedName := pf.Panels[0].GetSelectedName() + " "
 	if pf.CmdLine.Edit.GetText() != expectedName {
 		t.Errorf("Ctrl+Enter failed: expected '%s', got '%s'", expectedName, pf.CmdLine.Edit.GetText())
 	}
@@ -655,7 +668,7 @@ func TestPanelsFrame_MenuCommands(t *testing.T) {
 	if !strings.HasPrefix(menuText, "√") {
 		t.Errorf("Menu checkmark not updated, got %q", menuText)
 	}
-	sortText := pf.MenuBar.Items[0].SubItems[7].Text
+	sortText := pf.MenuBar.Items[0].SubItems[13].Text
 	if !strings.HasPrefix(sortText, "√") {
 		t.Errorf("Sort menu checkmark not updated, got %q", sortText)
 	}
@@ -798,9 +811,16 @@ func TestPanelsFrame_B_TogglesInfoPanelUnits(t *testing.T) {
 	if pf.AltPanels[0] == nil {
 		t.Fatal("Ctrl+L should install info panel")
 	}
+	// While the file panel keeps the focus, B is command-line text (#1804).
+	send(vtinput.VK_B)
+	if config.App.InfoPanelBytes {
+		t.Errorf("info panel visible but unfocused: B must not flip units")
+	}
+	// Tab into the info panel, then `B` should flip units.
+	send(vtinput.VK_TAB)
 	send(vtinput.VK_B)
 	if !config.App.InfoPanelBytes {
-		t.Errorf("with info panel: B should flip units to bytes")
+		t.Errorf("with info panel focused: B should flip units to bytes")
 	}
 	send(vtinput.VK_B)
 	if config.App.InfoPanelBytes {
@@ -955,8 +975,8 @@ func TestPanelsFrame_QuickViewWheel_ActivePanelScrolls(t *testing.T) {
 }
 
 // TestPanelsFrame_BToggle_WithQuickView ensures pressing plain `B`
-// while a quick-view alt is up flips config.App.InfoPanelBytes. Before
-// this PR the B toggle only fired for `info` alts.
+// while a quick-view alt has the focus flips config.App.InfoPanelBytes,
+// and that it stays command-line text while the file panel has it (#1804).
 func TestPanelsFrame_BToggle_WithQuickView(t *testing.T) {
 	vtui.FrameManager.Init(vtui.NewSilentScreenBuf())
 	pf := paneltest.SetupMockPanelsFrame(t)
@@ -974,12 +994,20 @@ func TestPanelsFrame_BToggle_WithQuickView(t *testing.T) {
 	}
 
 	before := config.App.InfoPanelBytes
-	pressKey(pf, &vtinput.InputEvent{
-		Type: vtinput.KeyEventType, KeyDown: true,
-		VirtualKeyCode: vtinput.VK_B,
-	})
+	pressB := func() {
+		pressKey(pf, &vtinput.InputEvent{
+			Type: vtinput.KeyEventType, KeyDown: true,
+			VirtualKeyCode: vtinput.VK_B,
+		})
+	}
+	pressB()
+	if config.App.InfoPanelBytes != before {
+		t.Error("B with QuickView visible but unfocused must not flip InfoPanelBytes")
+	}
+	pressKey(pf, &vtinput.InputEvent{Type: vtinput.KeyEventType, KeyDown: true, VirtualKeyCode: vtinput.VK_TAB})
+	pressB()
 	if config.App.InfoPanelBytes == before {
-		t.Error("B with QuickView visible should flip InfoPanelBytes")
+		t.Error("B with QuickView focused should flip InfoPanelBytes")
 	}
 	// Flip back so the test is idempotent across a full suite.
 	config.App.InfoPanelBytes = before
@@ -1316,16 +1344,23 @@ func TestPanelsFrame_CtrlF12SortMenu(t *testing.T) {
 	if !ok {
 		t.Fatalf("Ctrl+F12 top frame = %T, want *vtui.VMenu", vtui.FrameManager.GetTopFrame())
 	}
-	// Five sort modes, the legacy sort-group toggle, the numeric-sort toggle
-	// (f4#1471) and the grouping menu.
-	if len(menu.Items) != 8 {
-		t.Fatalf("sort menu has %d items, want 8", len(menu.Items))
+	// Five sort modes, a rule, the legacy sort-group toggle, the numeric-sort
+	// toggle (f4#1471), the selected-first toggle (Shift+F12) and the grouping
+	// menu (f4#1769 added the rule between the modes and the options).
+	if len(menu.Items) != 10 {
+		t.Fatalf("sort menu has %d items, want 10", len(menu.Items))
 	}
-	if !strings.Contains(menu.Items[5].Text, i18n.Msg("Menu.SortUseGroups")) {
-		t.Fatalf("sort-group toggle row = %q, want the sort-group toggle", menu.Items[5].Text)
+	if !menu.Items[5].Separator {
+		t.Fatalf("row 5 = %q, want a rule between the modes and the options", menu.Items[5].Text)
 	}
-	if !strings.Contains(menu.Items[6].Text, i18n.Msg("Menu.SortNumeric")) {
-		t.Fatalf("numeric-sort toggle row = %q, want the numeric-sort toggle", menu.Items[6].Text)
+	if !strings.Contains(menu.Items[6].Text, i18n.Msg("Menu.SortUseGroups")) {
+		t.Fatalf("sort-group toggle row = %q, want the sort-group toggle", menu.Items[6].Text)
+	}
+	if !strings.Contains(menu.Items[7].Text, i18n.Msg("Menu.SortNumeric")) {
+		t.Fatalf("numeric-sort toggle row = %q, want the numeric-sort toggle", menu.Items[7].Text)
+	}
+	if !strings.Contains(menu.Items[8].Text, i18n.Msg("Menu.SortSelectedFirst")) {
+		t.Fatalf("selected-first toggle row = %q, want the selected-first toggle", menu.Items[8].Text)
 	}
 	panelX1, panelY1, panelX2, panelY2 := fsp.GetPosition()
 	menuX1, menuY1, menuX2, menuY2 := menu.GetPosition()
@@ -1333,7 +1368,7 @@ func TestPanelsFrame_CtrlF12SortMenu(t *testing.T) {
 		t.Fatalf("sort menu (%d,%d)-(%d,%d) is not centered in panel (%d,%d)-(%d,%d)",
 			menuX1, menuY1, menuX2, menuY2, panelX1, panelY1, panelX2, panelY2)
 	}
-	if menu.SelectPos != int(panel.SortTime) || !strings.HasPrefix(menu.Items[panel.SortTime].Text, "✓ ") {
+	if menu.SelectPos != int(panel.SortTime) || !strings.HasPrefix(menu.Items[panel.SortTime].Text, panel.SortModeMarker(fsp.SortIsAscending())+" ") {
 		t.Fatalf("current sort not selected/marked: pos=%d item=%q", menu.SelectPos, menu.Items[panel.SortTime].Text)
 	}
 	for idx, shortcut := range []string{"Ctrl+F3", "Ctrl+F4", "Ctrl+F5", "Ctrl+F6", "Ctrl+F7"} {
@@ -1431,7 +1466,7 @@ func TestPanelsFrame_CtrlBrackets_Insertion(t *testing.T) {
 		ControlKeyState: vtinput.LeftCtrlPressed,
 	})
 	gotLeft := pf.CmdLine.Edit.GetText()
-	expectedLeft := leftPath
+	expectedLeft := leftPath + string(os.PathSeparator)
 	if gotLeft != expectedLeft {
 		t.Errorf("Ctrl+[ failed: expected %q, got %q", expectedLeft, gotLeft)
 	}
@@ -1445,7 +1480,7 @@ func TestPanelsFrame_CtrlBrackets_Insertion(t *testing.T) {
 		ControlKeyState: vtinput.LeftCtrlPressed,
 	})
 	gotRight := pf.CmdLine.Edit.GetText()
-	expectedRight := rightPath
+	expectedRight := rightPath + string(os.PathSeparator)
 	if gotRight != expectedRight {
 		t.Errorf("Ctrl+] failed: expected %q, got %q", expectedRight, gotRight)
 	}
@@ -1484,8 +1519,8 @@ func TestPanelsFrame_CtrlBrackets_InsertionWhenPanelsHidden(t *testing.T) {
 		VirtualKeyCode:  vtinput.VK_OEM_4,
 		ControlKeyState: vtinput.LeftCtrlPressed,
 	})
-	if got := pf.CmdLine.Edit.GetText(); got != leftPath {
-		t.Errorf("hidden-panels Ctrl+[ inserted %q, want %q", got, leftPath)
+	if got := pf.CmdLine.Edit.GetText(); got != leftPath+string(os.PathSeparator) {
+		t.Errorf("hidden-panels Ctrl+[ inserted %q, want %q", got, leftPath+string(os.PathSeparator))
 	}
 
 	pf.CmdLine.Clear()
@@ -1495,8 +1530,8 @@ func TestPanelsFrame_CtrlBrackets_InsertionWhenPanelsHidden(t *testing.T) {
 		VirtualKeyCode:  vtinput.VK_OEM_6,
 		ControlKeyState: vtinput.LeftCtrlPressed,
 	})
-	if got := pf.CmdLine.Edit.GetText(); got != rightPath {
-		t.Errorf("hidden-panels Ctrl+] inserted %q, want %q", got, rightPath)
+	if got := pf.CmdLine.Edit.GetText(); got != rightPath+string(os.PathSeparator) {
+		t.Errorf("hidden-panels Ctrl+] inserted %q, want %q", got, rightPath+string(os.PathSeparator))
 	}
 }
 
@@ -1528,6 +1563,78 @@ func TestPanelsFrame_ManualRefresh(t *testing.T) {
 	// It should trigger ReadDirectory
 	if !fsp.IsLoading {
 		t.Error("Ctrl+R did not trigger panel refresh (isLoading should be true)")
+	}
+}
+
+// TestPanelsFrame_ManualRefresh_TreeTarget drives Ctrl+R (Panel.Rescan) with
+// the tree panel (Ctrl+T) focused: it must re-scan the tree itself (picking
+// up a directory created on disk after the tree was built) rather than
+// falling back to RefreshAll on the two ordinary panels behind it -- see
+// TreePanel.Rescan's own doc comment (f4#1602 part 6).
+func TestPanelsFrame_ManualRefresh_TreeTarget(t *testing.T) {
+	t.Cleanup(paneltest.SwapFrameManager(t))
+	vtui.FrameManager.Init(vtui.NewSilentScreenBuf())
+	theme.SetDefaultF4Palette()
+
+	pf := paneltest.SetupMockPanelsFrame(t)
+	defer pf.Close()
+	pf.ResizeConsole(80, 25)
+	vtui.FrameManager.Push(pf)
+
+	root := t.TempDir()
+	fromDir := filepath.Join(root, "from")
+	toDir := filepath.Join(root, "to")
+	if err := os.Mkdir(fromDir, 0o700); err != nil {
+		t.Fatalf("mkdir from: %v", err)
+	}
+	if err := os.Mkdir(toDir, 0o700); err != nil {
+		t.Fatalf("mkdir to: %v", err)
+	}
+
+	fsp := panel.NewFileSystemPanel(0, 0, 40, 20, vfs.NewOSVFS(fromDir))
+	paneltest.WaitForLoad(t, fsp)
+
+	tp := panel.NewTreePanel(fsp)
+	if got := tp.GetSelectedName(); got != "from" {
+		t.Fatalf("precondition: tree cursor on %q, want \"from\"", got)
+	}
+	tp.SetFocus(true)
+	pf.AltPanels[pf.ActiveIdx] = tp
+
+	// Created after the tree was built, under root -- already expanded as
+	// part of the chain NewTreePanel revealed down to fromDir -- so a plain
+	// Right/Left on "from"/"to" would never pick it up, only a rescan of
+	// root's own children would.
+	extraDir := filepath.Join(root, "zzz_extra")
+	if err := os.Mkdir(extraDir, 0o700); err != nil {
+		t.Fatalf("mkdir extra: %v", err)
+	}
+
+	handled := pressKey(pf, &vtinput.InputEvent{
+		Type:            vtinput.KeyEventType,
+		KeyDown:         true,
+		VirtualKeyCode:  vtinput.VK_R,
+		ControlKeyState: vtinput.LeftCtrlPressed,
+	})
+	if !handled {
+		t.Fatal("Ctrl+R was not handled")
+	}
+
+	// The cursor must stay on "from" (it still exists), not jump back to
+	// root or anywhere else.
+	if got := tp.GetSelectedName(); got != "from" {
+		t.Errorf("tree cursor after Ctrl+R = %q, want %q (unchanged)", got, "from")
+	}
+
+	// Down, Down from "from" should now reach the newly created sibling.
+	if !tp.ProcessKey(&vtinput.InputEvent{Type: vtinput.KeyEventType, KeyDown: true, VirtualKeyCode: vtinput.VK_DOWN}) {
+		t.Fatal("Down should be consumed by the tree")
+	}
+	if !tp.ProcessKey(&vtinput.InputEvent{Type: vtinput.KeyEventType, KeyDown: true, VirtualKeyCode: vtinput.VK_DOWN}) {
+		t.Fatal("Down should be consumed by the tree")
+	}
+	if got, want := tp.SelectedPath(), extraDir; got != want {
+		t.Errorf("after Ctrl+R, two Down from %q landed on %q, want %q (Rescan did not pick up the new directory)", "from", got, want)
 	}
 }
 
@@ -1871,6 +1978,7 @@ func TestPanelsFrame_CopyShortcuts(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	terminal.WaitForAsyncClipboard()
 	if got := vtui.GetClipboard(); got != "target.txt" {
 		t.Fatalf("Ctrl+Ins failed: expected 'target.txt', got %q", got)
 	}
@@ -1889,6 +1997,7 @@ func TestPanelsFrame_CopyShortcuts(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	terminal.WaitForAsyncClipboard()
 	if got := vtui.GetClipboard(); got != expectedPath {
 		t.Fatalf("Ctrl+D failed: expected %q, got %q", expectedPath, got)
 	}
@@ -2047,6 +2156,45 @@ func TestPanelsFrame_CtrlBackslash_GoesToRoot(t *testing.T) {
 	}
 	if filepath.Clean(fsp.Vfs.GetPath()) != filepath.Clean(expectedRoot) {
 		t.Errorf("Ctrl+\\ failed to go to root: expected %q, got %q", expectedRoot, fsp.Vfs.GetPath())
+	}
+}
+
+func TestPanelsFrame_CtrlGrave_GoesToHome(t *testing.T) {
+	vtui.SetDefaultPalette()
+	scr := vtui.NewSilentScreenBuf()
+	scr.AllocBuf(80, 25)
+	vtui.FrameManager.Init(scr)
+
+	pf := panel.NewPanelsFrame()
+	defer pf.Close()
+	pf.ResizeConsole(80, 25)
+	vtui.FrameManager.Push(pf)
+
+	fsp := pf.Panels[pf.ActiveIdx].(*panel.FileSystemPanel)
+	home, err := hostmode.UserHomeDir()
+	if err != nil || home == "" {
+		t.Skip("user home directory is unavailable")
+	}
+	sub := filepath.Join(t.TempDir(), "a", "b")
+	if err := os.MkdirAll(sub, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsp.Vfs.SetPath(sub); err != nil {
+		t.Fatal(err)
+	}
+
+	ev := &vtinput.InputEvent{
+		Type:            vtinput.KeyEventType,
+		KeyDown:         true,
+		Char:            '`',
+		VirtualKeyCode:  vtinput.VK_OEM_3,
+		ControlKeyState: vtinput.LeftCtrlPressed,
+	}
+	if !pressKey(pf, ev) {
+		t.Fatal("Ctrl+grave was not handled")
+	}
+	if filepath.Clean(fsp.Vfs.GetPath()) != filepath.Clean(home) {
+		t.Fatalf("Ctrl+grave navigated to %q, want home %q", fsp.Vfs.GetPath(), home)
 	}
 }
 

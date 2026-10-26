@@ -36,6 +36,7 @@ import (
 	"github.com/unxed/f4/internal/theme"
 	"github.com/unxed/f4/internal/toast"
 	"github.com/unxed/f4/internal/viewer"
+	"github.com/unxed/f4/internal/wheel"
 	"github.com/unxed/f4/vfs"
 	"github.com/unxed/vtinput"
 	"github.com/unxed/vtui"
@@ -55,11 +56,13 @@ var GlobalLastClipboardWasRectangular bool
 // EditorView is a text editor component.
 type EditorView struct {
 	vtui.BaseFrame
-	topBar  *viewer.TopBar
-	menuBar *vtui.MenuBar
-	Pt      *piecetable.PieceTable
-	Li      *piecetable.LineIndex
-	Engine  *textlayout.WrapEngine
+	topBar      *viewer.TopBar
+	menuBar     *vtui.MenuBar
+	menuRefresh menuRefresh    // when the items of menuBar were built (menu_refresh.go)
+	keyLabels   keyLabelsCache // the last key bar captions (menu_refresh.go)
+	Pt          *piecetable.PieceTable
+	Li          *piecetable.LineIndex
+	Engine      *textlayout.WrapEngine
 
 	ScrollTopRow int // Индекс первой видимой ВИЗУАЛЬНОЙ строки
 	ScrollLeft   int // Горизонтальный скролл (когда WordWrap=false)
@@ -81,34 +84,81 @@ type EditorView struct {
 	DesiredVisualCol   int // Колонка, в которую мы хотим попасть при навигации Up/Down
 
 	ShowWhitespaces bool
-	SelActive       bool
-	SelAnchorOffset int // Абсолютное смещение начала выделения
+	// MacroID identifies this editor in the EditorEvent of Lua macros.
+	MacroID int
+	// closeNotified is set once EventClose has been raised, so a second Close
+	// does not raise it again.
+	closeNotified bool
+	// ShowControlChars draws the C0 control characters and DEL as the one-cell
+	// glyphs of the Unicode Control Pictures block (U+2400..), so a NUL or ESC in
+	// a file is told apart from every other unprintable. Display only: widths,
+	// cursor columns and the file's bytes are unchanged (unxed/f4#1667).
+	ShowControlChars bool
+	SelActive        bool
+	SelAnchorOffset  int // Абсолютное смещение начала выделения
+	// selFrozen marks a persistent block (EditorPersistentBlocks, f4#1729):
+	// the selection stays from SelAnchorOffset to selEndOffset while the
+	// cursor moves, and edits elsewhere shift both ends.
+	selFrozen    bool
+	selEndOffset int
+	// rectFrozen is the same for the vertical block: its far corner stays
+	// at rectEndLine/rectEndCol, and rectLines is the line count the last
+	// edit left, to move the block along when lines come or go above it.
+	rectFrozen        bool
+	rectEndLine       int
+	rectEndCol        int
+	rectLines         int
+	editorBookmarks   [10]int
+	editorBookmarkSet [10]bool
 	// extraCursors holds the secondary carets of a multi-caret edit, sorted
 	// by offset and without duplicates. The primary caret stays in
 	// CursorLine/CursorPos and is never listed here, so every existing
 	// single-caret path keeps working untouched. Selections are still the
 	// primary caret's alone.
-	extraCursors       []extraCaret
-	RectSelActive      bool
-	rectSelStartLine   int
-	rectSelStartCol    int
-	mouseRectSelecting bool
-	hoverURL           string
-	hoverURLStart      int
-	editSession        int // Unique ID to fence background tasks
+	extraCursors     []extraCaret
+	RectSelActive    bool
+	rectSelStartLine int
+	rectSelStartCol  int
+	mouseSelecting   bool
+	// mouseKeptBlock is the persistent block a click put aside: a click
+	// that turns out not to be a drag gives it back (f4#1729).
+	mouseKeptBlock  bool
+	mouseKeptAnchor int
+	mouseKeptEnd    int
+	// mouseKeptRect is the same for a persistent vertical block.
+	mouseKeptRect                          bool
+	mouseKeptRectLine, mouseKeptRectCol    int
+	mouseKeptRectEndLine, mouseKeptRectEnd int
+	mouseRectSelecting                     bool
+	hoverURL                               string
+	hoverURLStart                          int
+	editSession                            int // Unique ID to fence background tasks
 
-	pasting     bool
-	Saving      bool
-	edited      bool
-	pasteBuffer []rune
-	AsyncBuf    *AsyncBuffer
+	// wheelCoast is what a fast wheel spin leaves behind: lines the editor
+	// still owes the cursor (see internal/wheel).
+	wheelCoast wheel.Coast
+
+	pasting bool
+	Saving  bool
+	edited  bool
+	// readOnlyConsent is set once the user answered Save to the question
+	// asked before writing over a read-only file (f4#1981); it is not asked
+	// again for this editor.
+	readOnlyConsent bool
+	pasteBuffer     []rune
+	pasteAfterCR    bool // the last break of the paste was a CR: a LF right after it is the same break
+	AsyncBuf        *AsyncBuffer
 	// mapped is the file itself, mapped read-only, when the editor could take
 	// that route: the piece table's original buffer is then a window onto it
 	// rather than a copy assembled from chunks. Nil for everything else.
 	Mapped *MappedFile
 	// mapFaulted records that reading through the mapping has already failed
 	// once, so the report goes out once rather than on every repaint.
-	mapFaulted  bool
+	mapFaulted bool
+	// textLost records that a save released the mapping and could not read
+	// the file back, so the unchanged text is gone from the buffer and a save
+	// would write blanks in its place (see noteTextLost).
+	textLost    bool
 	IndexCancel context.CancelFunc
 	// indexWG joins cancelled indexers before Close tears down their buffers.
 	indexWG sync.WaitGroup
@@ -130,6 +180,12 @@ type EditorView struct {
 	// indexResume debounces restarting the scan after an edit, so that typing
 	// does not start and cancel a goroutine per keystroke.
 	indexResume *time.Timer
+
+	// mdSplit is the Markdown preview beside the editor (view_mdsplit.go),
+	// nil while it is off; lastW/lastH remember the size ResizeConsole was
+	// last given so the split can be laid out when it is switched.
+	mdSplit      *mdSplitState
+	lastW, lastH int
 
 	// searchSnapshot caches the assembled buffer one search pass works on,
 	// for the buffers that cannot be scanned in place. Every search used to
@@ -211,6 +267,9 @@ type EditorView struct {
 	// every intermediate codepage makes a cycle lossy (especially UTF-8 ->
 	// ANSI -> OEM -> UTF-8). Keep one source snapshot until the buffer changes.
 	codepageRaw []byte
+	// codepageRead cancels the background read of a chunk-buffered file that
+	// a codepage switch is waiting for; see readTextForCodepage.
+	codepageRead func()
 	// DisplayTitle overrides the temporary filename in frame and top-bar
 	// titles. It is used by internal editor round-trip workflows.
 	DisplayTitle string
@@ -366,6 +425,12 @@ func (ev *EditorView) ConfirmClose() bool {
 }
 
 func (ev *EditorView) Close() {
+	// A coast already posted to the UI loop has no view left to scroll.
+	ev.wheelCoast.Stop()
+	if !ev.closeNotified {
+		ev.closeNotified = true
+		ev.notify(EventClose)
+	}
 	if fileops.GlobalFileState != nil && ev.FilePath != "" {
 		fileops.GlobalFileState.SaveEditorStateAsync(fileops.FileStateKey(ev.Vfs, ev.FilePath), ev.CursorLine, ev.CursorPos, ev.ScrollTopRow, ev.ScrollLeft, ev.wordWrapWanted)
 	}
@@ -382,6 +447,10 @@ func (ev *EditorView) Close() {
 	}
 	ev.indexWG.Wait()
 	ev.highlightWG.Wait()
+	if ev.codepageRead != nil {
+		ev.codepageRead()
+		ev.codepageRead = nil
+	}
 	if ev.AsyncBuf != nil {
 		ev.AsyncBuf.Close()
 	}
@@ -457,27 +526,29 @@ func NewEditorViewWith(Pt *piecetable.PieceTable, v vfs.VFS, path string, useEdi
 		Li.Rebuild(Pt)
 	}
 	ev := &EditorView{
-		Pt:              Pt,
-		Li:              Li,
-		Engine:          textlayout.NewWrapEngine(Pt, Li),
-		Vfs:             v,
-		FilePath:        path,
-		WordWrap:        false,
-		ShowWhitespaces: false,
-		cleanState:      Pt.GetState(),
-		TargetLine:      -1,
-		TargetOffset:    -1,
-		TargetPos:       -1,
-		TargetTopRow:    -1,
-		TargetLeft:      -1,
-		TabSize:         config.App.EditorTabSize,
-		ExpandTabs:      config.App.EditorExpandTabs,
-		AutoIndent:      config.App.EditorAutoIndent,
-		CursorBeyondEOL: config.App.EditorCursorBeyondEOL,
-		UseEditorConfig: useEditorConfig && config.App.EditorUseEditorConfig,
-		Codepage:        65001,
-		BinaryFile:      editorBufferHasNUL(Pt),
+		Pt:               Pt,
+		Li:               Li,
+		Engine:           textlayout.NewWrapEngine(Pt, Li),
+		Vfs:              v,
+		FilePath:         path,
+		WordWrap:         false,
+		ShowWhitespaces:  false,
+		ShowControlChars: config.App.EditorShowControlChars,
+		cleanState:       Pt.GetState(),
+		TargetLine:       -1,
+		TargetOffset:     -1,
+		TargetPos:        -1,
+		TargetTopRow:     -1,
+		TargetLeft:       -1,
+		TabSize:          config.App.EditorTabSize,
+		ExpandTabs:       config.App.EditorExpandTabs,
+		AutoIndent:       config.App.EditorAutoIndent,
+		CursorBeyondEOL:  config.App.EditorCursorBeyondEOL,
+		UseEditorConfig:  useEditorConfig && config.App.EditorUseEditorConfig,
+		Codepage:         65001,
+		BinaryFile:       editorBufferHasNUL(Pt),
 	}
+	Li.OnEdit = ev.shiftFrozenBlock
 	if ev.TabSize <= 0 {
 		ev.TabSize = 8
 	}
@@ -580,6 +651,8 @@ func NewEditorViewWith(Pt *piecetable.PieceTable, v vfs.VFS, path string, useEdi
 	ev.topBar.SetVisible(true)
 	ev.SetCanFocus(true)
 	ev.SetFocus(true)
+	ev.MacroID = int(lastEditorID.Add(1))
+	ev.notify(EventRead)
 	return ev
 }
 
@@ -596,7 +669,12 @@ func (ev *EditorView) SetText(text string) {
 	ev.retireEditSession()
 	ev.codepageRaw = nil
 
-	ev.Pt = piecetable.New([]byte(text))
+	// Keep the original and append-only buffers: save patches interpret
+	// Original pieces as ranges of the opened file, and undo snapshots refer
+	// to these same buffers. A new table would mislabel replacement text as
+	// unchanged disk bytes and invalidate the existing undo history.
+	ev.Pt.Delete(0, ev.Pt.Size())
+	ev.Pt.Insert(0, []byte(text))
 	ev.noteIndexRebuilt(ev.Li.Rebuild(ev.Pt))
 	ev.CursorLine = 0
 	ev.CursorPos = 0
@@ -1161,7 +1239,7 @@ func (ev *EditorView) renderHex(scr *vtui.ScreenBuf, width, contentHeight int) {
 			}
 			cellAttr := bgAttr
 			if ev.IsFocused() && currOffset+i == absPos {
-				cellAttr = vtui.Palette[vtui.ColDialogEditSelected]
+				cellAttr = vtui.Palette[theme.ColEditorSelectedText]
 			}
 			scr.Write(asciiStartX+i, ev.Y1+1+y, []vtui.CharInfo{{Char: uint64(r), Attributes: cellAttr}})
 		}
@@ -1206,7 +1284,7 @@ func (ev *EditorView) renderDecode(scr *vtui.ScreenBuf, width, contentHeight int
 
 		cellAttr := bgAttr
 		if ev.IsFocused() && absPos >= currOffset && absPos < currOffset+instLen {
-			cellAttr = vtui.Palette[vtui.ColDialogEditSelected]
+			cellAttr = vtui.Palette[theme.ColEditorSelectedText]
 		}
 
 		scr.Write(ev.X1, ev.Y1+1+y, vtui.StringToCharInfo(line, offAttr))
@@ -1527,6 +1605,7 @@ func (ev *EditorView) Show(scr *vtui.ScreenBuf) {
 		ev.GetMenuBar().Show(scr)
 	}
 	ev.DisplayObject(scr)
+	ev.showMarkdownSplit(scr)
 }
 
 func (ev *EditorView) DisplayObject(scr *vtui.ScreenBuf) {
@@ -1543,7 +1622,7 @@ func (ev *EditorView) DisplayObject(scr *vtui.ScreenBuf) {
 	}
 
 	bgAttr := ev.colorerBaseAttr()
-	selAttr := vtui.Palette[vtui.ColDialogEditSelected]
+	selAttr := vtui.Palette[theme.ColEditorSelectedText]
 
 	if ev.Saving {
 		scr.FillRect(ev.X1, ev.Y1+1, ev.X2, ev.Y2, ' ', bgAttr)
@@ -1840,10 +1919,10 @@ func (ev *EditorView) DisplayObject(scr *vtui.ScreenBuf) {
 			// -- same glyph, same column, only its colour changes -- marks
 			// the wrap without moving a single column of text.
 			if shouldDrawWrapMark(fIdx, len(frags), startX, maxX) {
-				scr.Write(maxX, currY, vtui.StringToCharInfo("»", vtui.Palette[theme.ColEditorWrapMark]))
+				scr.Write(maxX, currY, vtui.StringToCharInfo("»", ev.wrapMarkAttr()))
 			} else if wrapMarkNeedsOverlay(fIdx, len(frags), startX, maxX) {
 				cell := scr.GetCell(maxX, currY)
-				cell.Attributes = vtui.Palette[theme.ColEditorWrapMark]
+				cell.Attributes = ev.wrapMarkAttr()
 				scr.Write(maxX, currY, []vtui.CharInfo{cell})
 			}
 
@@ -1870,7 +1949,7 @@ DoneRendering:
 	// extra caret sits on with the selection colour is what the rest of the
 	// editor already does to say "this is where the text will change".
 	if len(ev.extraCursors) > 0 {
-		caretAttr := vtui.Palette[vtui.ColDialogEditSelected]
+		caretAttr := vtui.Palette[theme.ColEditorSelectedText]
 		size := ev.Pt.Size()
 		for _, caret := range ev.extraCursors {
 			off := caret.off
@@ -1936,6 +2015,16 @@ DoneRendering:
 	}
 }
 
+// wrapMarkAttr is the colour of the wrap glyph: the theme's Editor.WrapMark,
+// on the background the text is really drawn on. A theme that gives the mark
+// the text's background means it to sit on the text, and when Colorer paints
+// the editor with a background of its own the mark would otherwise show as a
+// blue (or whatever the theme's) square at the end of each wrapped row
+// (f4#1232).
+func (ev *EditorView) wrapMarkAttr() uint64 {
+	return theme.OnTextBackground(theme.ColEditorWrapMark, theme.ColEditorText, ev.colorerBaseAttr())
+}
+
 // shouldDrawWrapMark reports whether the row just rendered — fragment fIdx
 // of fragCount fragments making up one logical line — ended because word
 // wrap broke it, not because the logical line itself ended, and whether the
@@ -1995,6 +2084,7 @@ func (ev *EditorView) VetoActionKey(e *vtinput.InputEvent) bool {
 // top of the file, which is precisely where they did not want to be.
 func (ev *EditorView) ProcessKey(e *vtinput.InputEvent) bool {
 	defer stallwatch.Frame("editor.ProcessKey")()
+	defer ev.scheduleMarkdownSplit()
 	if ev.TargetLine == -1 {
 		return ev.processKeyInner(e)
 	}
@@ -2043,6 +2133,7 @@ func (ev *EditorView) processKeyInner(e *vtinput.InputEvent) bool {
 		if e.PasteStart {
 			ev.pasting = true
 			ev.pasteBuffer = nil
+			ev.pasteAfterCR = false
 		} else {
 			ev.pasting = false
 			if len(ev.pasteBuffer) > 0 {
@@ -2076,19 +2167,7 @@ func (ev *EditorView) processKeyInner(e *vtinput.InputEvent) bool {
 	// 2. Accumulating characters in paste mode
 	if ev.pasting {
 		if e.Type == vtinput.KeyEventType && e.KeyDown {
-			if e.Char != 0 {
-				// Handle system line breaks inside the paste
-				switch e.Char {
-				case '\r':
-					// Ignore \r to prevent double line breaks
-				case '\n':
-					ev.pasteBuffer = append(ev.pasteBuffer, '\n')
-				default:
-					ev.pasteBuffer = append(ev.pasteBuffer, e.Char)
-				}
-			} else if e.VirtualKeyCode == vtinput.VK_RETURN {
-				ev.pasteBuffer = append(ev.pasteBuffer, '\n')
-			}
+			ev.collectPasteKey(e)
 		}
 		return true
 	}
@@ -2125,6 +2204,16 @@ func (ev *EditorView) processKeyInner(e *vtinput.InputEvent) bool {
 	shift := (e.ControlKeyState & vtinput.ShiftPressed) != 0
 	ctrl := (e.ControlKeyState & (vtinput.LeftCtrlPressed | vtinput.RightCtrlPressed)) != 0
 	//alt := (e.ControlKeyState & (vtinput.LeftAltPressed | vtinput.RightAltPressed)) != 0
+
+	// FAR's editor bookmarks use the side of Ctrl as a modifier: Right Ctrl
+	// (and Ctrl+Shift) stores, while Left Ctrl jumps.  There is no action per
+	// digit, so keep this small stateful shortcut in the editor itself.
+	if e.VirtualKeyCode >= vtinput.VK_0 && e.VirtualKeyCode <= vtinput.VK_9 && ctrl && !alt {
+		slot := int(e.VirtualKeyCode - vtinput.VK_0)
+		rctrl := (e.ControlKeyState & vtinput.RightCtrlPressed) != 0
+		ev.SetEditorBookmark(slot, shift || rctrl)
+		return true
+	}
 
 	// --- Autocomplete Interception ---
 	if ev.acEnabled && len(ev.acMatches) > 0 {
@@ -2195,16 +2284,28 @@ func (ev *EditorView) processKeyInner(e *vtinput.InputEvent) bool {
 	handleNav := func() {
 		if alt {
 			ev.SelActive = false
-			if !ev.RectSelActive {
-				ev.RectSelActive = true
-				ev.rectSelStartLine = ev.CursorLine
-				ev.rectSelStartCol = ev.getVisualColOf(ev.CursorLine, ev.CursorPos)
+			if !ev.RectSelActive || ev.rectFrozen {
+				ev.StartRectSelection(ev.CursorLine, ev.getVisualColOf(ev.CursorLine, ev.CursorPos))
 			}
 		} else if shift {
 			ev.RectSelActive = false
-			if !ev.SelActive {
-				ev.SelActive = true
-				ev.SelAnchorOffset = ev.Li.GetLineOffset(ev.CursorLine) + ev.CursorPos
+			if !ev.SelActive || ev.selFrozen {
+				ev.StartSelection(ev.Li.GetLineOffset(ev.CursorLine) + ev.CursorPos)
+			}
+		} else if config.App.EditorPersistentBlocks && ev.SelActive {
+			// A persistent block stays where it is when the cursor
+			// moves on (f4#1729).
+			if !ev.selFrozen {
+				ev.selEndOffset = ev.Li.GetLineOffset(ev.CursorLine) + ev.CursorPos
+				ev.selFrozen = true
+			}
+			ev.RectSelActive = false
+		} else if config.App.EditorPersistentBlocks && ev.RectSelActive {
+			if !ev.rectFrozen {
+				ev.rectEndLine = ev.CursorLine
+				ev.rectEndCol = ev.getVisualColOf(ev.CursorLine, ev.CursorPos)
+				ev.rectLines = ev.Li.LineCount()
+				ev.rectFrozen = true
 			}
 		} else {
 			ev.SelActive = false
@@ -2214,6 +2315,9 @@ func (ev *EditorView) processKeyInner(e *vtinput.InputEvent) bool {
 
 	switch e.VirtualKeyCode {
 	case vtinput.VK_UP, vtinput.VK_E:
+		if e.VirtualKeyCode == vtinput.VK_E && ctrl && !shift && !alt && LookupHotkey(e) {
+			return true
+		}
 		if e.VirtualKeyCode == vtinput.VK_E && !ctrl {
 			break
 		}
@@ -2444,6 +2548,9 @@ func (ev *EditorView) processKeyInner(e *vtinput.InputEvent) bool {
 		return true
 
 	case vtinput.VK_RIGHT, vtinput.VK_D:
+		if e.VirtualKeyCode == vtinput.VK_D && ctrl && LookupHotkey(e) {
+			return true
+		}
 		isAlias := e.VirtualKeyCode == vtinput.VK_D
 		if isAlias && !ctrl {
 			break
@@ -2558,10 +2665,21 @@ func (ev *EditorView) processKeyInner(e *vtinput.InputEvent) bool {
 		return true
 
 	case vtinput.VK_BACK:
+		if ctrl && !shift && !alt {
+			if LookupHotkey(e) {
+				return true
+			}
+			// At the start of a line Ctrl+Backspace is Backspace and joins
+			// the line to the one above, as in far2l (editor.cpp, KEY_CTRLBS).
+			if ev.CursorPos > 0 || ev.CursorVirtualSpaces > 0 || ev.selectionTakesInput() {
+				ev.DeleteWordBackward()
+				return true
+			}
+		}
 		// A vertical block is a selection too. It lives in rectSelActive
 		// rather than selActive, and checking only the latter is what made
 		// Del eat the character under the cursor while a block was up.
-		if ev.SelActive || ev.RectSelActive {
+		if ev.selectionTakesInput() {
 			ev.DeleteSelection()
 		} else {
 			offset := ev.Li.GetLineOffset(ev.CursorLine) + ev.CursorPos
@@ -2622,8 +2740,12 @@ func (ev *EditorView) processKeyInner(e *vtinput.InputEvent) bool {
 			ev.EnsureCursorVisible()
 			return true
 		}
-		if ctrl && !shift && !alt {
-			ev.DeleteSpacersForward()
+		// Ctrl+Del deletes the word to the right (f4#1729). At the end of a
+		// line it is Del and joins the next line, as in far2l (editor.cpp,
+		// KEY_CTRLDEL).
+		if ctrl && !shift && !alt && (ev.selectionTakesInput() ||
+			(ev.CursorVirtualSpaces == 0 && ev.CursorPos < ev.GetLineLength(ev.CursorLine))) {
+			ev.DeleteWordForward()
 			ev.updateDesiredVisualCol()
 			ev.EnsureCursorVisible()
 			return true
@@ -2657,7 +2779,7 @@ func (ev *EditorView) processKeyInner(e *vtinput.InputEvent) bool {
 	case vtinput.VK_RETURN:
 		ev.noteBufferEdit()
 		ev.saveUndo(opOther)
-		if ev.SelActive || ev.RectSelActive {
+		if ev.selectionTakesInput() {
 			ev.inGroup = true
 			ev.DeleteSelection()
 			ev.inGroup = false
@@ -2706,10 +2828,13 @@ func (ev *EditorView) processKeyInner(e *vtinput.InputEvent) bool {
 		return true
 
 	case vtinput.VK_TAB:
+		if !ctrl && !alt && ev.shiftSelectedLines(shift) {
+			return true
+		}
 		if !shift && !ctrl && !alt {
 			ev.noteBufferEdit()
 			ev.saveUndo(opTyping)
-			if ev.SelActive || ev.RectSelActive {
+			if ev.selectionTakesInput() {
 				ev.inGroup = true
 				ev.DeleteSelection()
 				ev.inGroup = false
@@ -2755,7 +2880,7 @@ func (ev *EditorView) processKeyInner(e *vtinput.InputEvent) bool {
 	if e.Char != 0 && !ctrl {
 		ev.noteBufferEdit()
 		ev.saveUndo(opTyping)
-		if ev.SelActive || ev.RectSelActive {
+		if ev.selectionTakesInput() {
 			ev.inGroup = true
 			ev.DeleteSelection()
 			ev.inGroup = false
@@ -2946,6 +3071,11 @@ func (ev *EditorView) fillCellsWithLinks(target []vtui.CharInfo, data []byte, de
 			if cluster.text == " " && ev.ShowWhitespaces {
 				displayText = "·"
 			}
+			if ev.ShowControlChars {
+				if picture, ok := controlPicture(cluster.text); ok {
+					displayText = picture
+				}
+			}
 		}
 		if w <= 0 {
 			w = 1
@@ -2994,11 +3124,12 @@ func (ev *EditorView) fillCellsWithLinks(target []vtui.CharInfo, data []byte, de
 		}
 
 		if ev.RectSelActive {
-			minY, maxY := ev.rectSelStartLine, ev.CursorLine
+			endLine, endCol := ev.rectSelEnd()
+			minY, maxY := ev.rectSelStartLine, endLine
 			if minY > maxY {
 				minY, maxY = maxY, minY
 			}
-			minX, maxX := ev.rectSelStartCol, ev.getVisualColOf(ev.CursorLine, ev.CursorPos)
+			minX, maxX := ev.rectSelStartCol, endCol
 			if minX > maxX {
 				minX, maxX = maxX, minX
 			}
@@ -3285,9 +3416,84 @@ func (ev *EditorView) EnsureCursorVisible() {
 	}
 }
 
+// scrollWheelLines scrolls the text by step visual rows, positive down the
+// file, keeping the cursor in the same screen row while the view can move.
+// Once the view reaches an end, the cursor continues on its own, matching the
+// panel wheel behaviour. It reports whether anything moved so a coast stops at
+// an end of the file instead of spinning in place.
+func (ev *EditorView) scrollWheelLines(step int) bool {
+	if step == 0 {
+		return false
+	}
+	direction := 1
+	vk := uint16(vtinput.VK_DOWN)
+	if step < 0 {
+		direction = -1
+		vk = vtinput.VK_UP
+		step = -step
+	}
+
+	moved := false
+	for i := 0; i < step; i++ {
+		if ev.SelActive || ev.RectSelActive {
+			if !ev.scrollSelectionViewBy(direction) {
+				break
+			}
+			moved = true
+			continue
+		}
+
+		beforeLine := ev.CursorLine
+		beforePos := ev.CursorPos
+		beforeTop := ev.ScrollTopRow
+		beforeVirtual := ev.CursorVirtualSpaces
+
+		// Keep the cursor's screen position while there is another visual row
+		// to reveal. At the document boundary scrollViewBy deliberately does
+		// nothing, so the normal arrow movement can take over there.
+		ev.scrollViewBy(direction)
+		if ev.CursorLine == beforeLine && ev.CursorPos == beforePos &&
+			ev.ScrollTopRow == beforeTop && ev.CursorVirtualSpaces == beforeVirtual {
+			ev.ProcessKey(&vtinput.InputEvent{
+				Type:           vtinput.KeyEventType,
+				KeyDown:        true,
+				VirtualKeyCode: vk,
+			})
+		}
+
+		if ev.CursorLine == beforeLine && ev.CursorPos == beforePos &&
+			ev.ScrollTopRow == beforeTop && ev.CursorVirtualSpaces == beforeVirtual {
+			break
+		}
+		moved = true
+	}
+	return moved
+}
+
+// scrollSelectionViewBy moves only the viewport while a selection is active.
+// Wheel scrolling must not turn a fixed selection into a growing one by
+// moving its cursor endpoint.
+func (ev *EditorView) scrollSelectionViewBy(delta int) bool {
+	height := ev.Y2 - ev.Y1
+	if height <= 0 {
+		return false
+	}
+	maxTop := max(ev.Engine.GetTotalVisualRows()-height, 0)
+	nextTop := min(max(ev.ScrollTopRow+delta, 0), maxTop)
+	if nextTop == ev.ScrollTopRow {
+		return false
+	}
+	ev.ScrollTopRow = nextTop
+	vtui.FrameManager.Redraw()
+	return true
+}
+
 func (ev *EditorView) ProcessMouse(e *vtinput.InputEvent) bool {
 	if e.Type != vtinput.MouseEventType {
 		return false
+	}
+	if ev.markdownSplitMouse(e) {
+		return true
 	}
 	if e.ButtonState != 0 && ev.TargetLine != -1 {
 		ev.TargetLine = -1
@@ -3333,20 +3539,55 @@ func (ev *EditorView) ProcessMouse(e *vtinput.InputEvent) bool {
 		}
 	}
 
+	// A linear mouse drag, like a rectangular drag above, keeps ownership of
+	// the gesture when a backend reports motion without the held-button bit.
+	// Without this state the motion falls through to case 0, leaving the
+	// cursor at the anchor; the following release then mistakes a drag for a
+	// plain click and clears the selection.
+	if ev.mouseSelecting {
+		if e.MouseEventFlags&vtinput.MouseMoved != 0 {
+			if ev.updateCursorFromMouse(int(e.MouseX), int(e.MouseY)) {
+				vtui.FrameManager.Redraw()
+			}
+			return true
+		}
+		if e.ButtonState == 0 || !e.KeyDown {
+			ev.mouseSelecting = false
+			if ev.SelActive && ev.SelAnchorOffset == ev.Li.GetLineOffset(ev.CursorLine)+ev.CursorPos {
+				ev.SelActive = false
+				if ev.mouseKeptBlock {
+					// A click, not a drag: the persistent block stays.
+					ev.SelActive, ev.selFrozen = true, true
+					ev.SelAnchorOffset, ev.selEndOffset = ev.mouseKeptAnchor, ev.mouseKeptEnd
+				}
+				if ev.mouseKeptRect {
+					ev.StartRectSelection(ev.mouseKeptRectLine, ev.mouseKeptRectCol)
+					ev.rectEndLine, ev.rectEndCol = ev.mouseKeptRectEndLine, ev.mouseKeptRectEnd
+					ev.rectLines = ev.Li.LineCount()
+					ev.rectFrozen = true
+				}
+			}
+			ev.mouseKeptBlock, ev.mouseKeptRect = false, false
+			vtui.FrameManager.Redraw()
+			return true
+		}
+	}
+
 	if ev.scrollBar != nil && ev.scrollBar.ProcessMouse(e) {
 		return true
 	}
 
 	if e.WheelDirection != 0 {
+		direction := 1
 		speed := config.App.WheelEditorDown
-		vk := uint16(vtinput.VK_DOWN)
 		if e.WheelDirection > 0 {
+			direction = -1
 			speed = config.App.WheelEditorUp
-			vk = vtinput.VK_UP
 		}
-		for i := 0; i < config.WheelScrollLines(speed); i++ {
-			ev.ProcessKey(&vtinput.InputEvent{Type: vtinput.KeyEventType, KeyDown: true, VirtualKeyCode: vk})
-		}
+		// A spin faster than one notch per spin window queues extra lines
+		// the editor keeps scrolling on its own (see internal/wheel).
+		ev.wheelCoast.Notch(direction, ev.scrollWheelLines)
+		ev.scrollWheelLines(direction * config.WheelScrollLines(speed))
 		return true
 	}
 
@@ -3378,13 +3619,20 @@ func (ev *EditorView) ProcessMouse(e *vtinput.InputEvent) bool {
 				ev.updateDesiredVisualCol()
 
 				if e.MouseEventFlags&vtinput.MouseMoved == 0 {
-					ev.RectSelActive = true
-					ev.rectSelStartLine = ev.CursorLine
-					ev.rectSelStartCol = visualCol
+					ev.StartRectSelection(ev.CursorLine, visualCol)
 					ev.mouseRectSelecting = true
 				}
 			} else {
 				if !ev.SelActive || e.MouseEventFlags&vtinput.MouseMoved == 0 {
+					ev.mouseKeptBlock = ev.SelActive && ev.selFrozen
+					if ev.mouseKeptBlock {
+						ev.mouseKeptAnchor, ev.mouseKeptEnd = ev.SelAnchorOffset, ev.selEndOffset
+					}
+					ev.mouseKeptRect = ev.RectSelActive && ev.rectFrozen
+					if ev.mouseKeptRect {
+						ev.mouseKeptRectLine, ev.mouseKeptRectCol = ev.rectSelStartLine, ev.rectSelStartCol
+						ev.mouseKeptRectEndLine, ev.mouseKeptRectEnd = ev.rectEndLine, ev.rectEndCol
+					}
 					ev.SelActive = false
 					ev.RectSelActive = false
 					ev.CursorLine = ev.Li.GetLineAtOffset(offset)
@@ -3392,8 +3640,8 @@ func (ev *EditorView) ProcessMouse(e *vtinput.InputEvent) bool {
 					ev.updateDesiredVisualCol()
 
 					if e.MouseEventFlags&vtinput.MouseMoved == 0 {
-						ev.SelActive = true
-						ev.SelAnchorOffset = offset
+						ev.StartSelection(offset)
+						ev.mouseSelecting = true
 					}
 				} else if ev.SelActive && e.MouseEventFlags&vtinput.MouseMoved != 0 {
 					ev.CursorLine = ev.Li.GetLineAtOffset(offset)
@@ -3421,9 +3669,7 @@ func (ev *EditorView) ProcessMouse(e *vtinput.InputEvent) bool {
 				ev.updateDesiredVisualCol()
 
 				if e.MouseEventFlags&vtinput.MouseMoved == 0 {
-					ev.RectSelActive = true
-					ev.rectSelStartLine = ev.CursorLine
-					ev.rectSelStartCol = visualCol
+					ev.StartRectSelection(ev.CursorLine, visualCol)
 					ev.mouseRectSelecting = true
 				}
 			} else if ev.RectSelActive && e.MouseEventFlags&vtinput.MouseMoved != 0 {
@@ -3593,6 +3839,12 @@ func (ev *EditorView) SetPosition(x1, y1, x2, y2 int) {
 }
 
 func (ev *EditorView) ResizeConsole(w, h int) {
+	ev.lastW, ev.lastH = w, h
+	ev.resizeConsoleFull(w, h)
+	ev.layoutMarkdownSplit(w)
+}
+
+func (ev *EditorView) resizeConsoleFull(w, h int) {
 	// Редактор в f4 занимает всё пространство до KeyBar (h-1)
 	top := vtui.FrameManager.WorkspaceTopInset()
 	if !config.App.AlwaysShowMenuBar || ev.menuBar == nil {
@@ -3622,7 +3874,10 @@ func (ev *EditorView) menuBarPinned() bool {
 // the action registry on every call, so shortcuts and toggle states are
 // always current.
 func (ev *EditorView) GetMenuBar() *vtui.MenuBar {
-	ev.menuBar.Items = MenuBarItems("Editor")
+	if now := time.Now(); ev.menuRefresh.due(ev.menuBar.Active, now) {
+		ev.menuBar.Items = MenuBarItems("Editor")
+		ev.menuRefresh.built(now)
+	}
 	if !ev.menuBar.Active {
 		// far2l builds the editor's menu afresh for every F9 with File
 		// selected (EditorShellOptions). F9 reaches vtui's native fallback,
@@ -3663,6 +3918,10 @@ var indexScanBuffers sync.Pool
 // ahead of it, small enough that cancelling the scan is still immediate.
 const indexReadChunk = 4 << 20
 
+// indexBatchInterval is how often the scan hands the line offsets it has found
+// to the UI thread.
+const indexBatchInterval = 50 * time.Millisecond
+
 // fileChunkReader fills dst from the file for a stretch of the text, and
 // reports false when that stretch has to be read through the piece table.
 type fileChunkReader func(ctx context.Context, dst []byte, offset, length int) (int, bool)
@@ -3687,12 +3946,29 @@ type fileChunkReader func(ctx context.Context, dst []byte, offset, length int) (
 // file, so the scan would index one thing's bytes at another thing's offsets
 // and quietly hand back line starts that are in the middle of lines. Hence the
 // identity check — the original buffer has to *be* the mapping.
+//
+// A local file read through the chunk buffer instead (no mapping: the setting
+// is off, or the file could not be mapped) is read the same way, and for more
+// reason: the chunk buffer then fetched 32 KB at a time on a goroutine each
+// and kept all of it, which made indexing a 1 GB log nine times slower and
+// left the whole file on the heap. It fetches in larger runs and keeps a
+// bounded cache now, but a read of the file is still a copy fewer than a read
+// through it. The same identity check applies, against the buffer.
 func (ev *EditorView) chunkReader() fileChunkReader {
 	decline := func(context.Context, []byte, int, int) (int, bool) { return 0, false }
 
-	Pt, File, Mapped := ev.Pt, ev.File, ev.Mapped
-	if Pt == nil || File == nil || Mapped == nil {
+	Pt, File, Mapped, Async := ev.Pt, ev.File, ev.Mapped, ev.AsyncBuf
+	if Pt == nil || File == nil {
 		return decline
+	}
+	if Mapped == nil {
+		if Async == nil || !fileops.IsLocalOSVFS(ev.Vfs) {
+			return decline
+		}
+		if orig, ok := Pt.GetOriginalBuffer().(*AsyncBuffer); !ok || orig != Async || Async.File != File {
+			return decline
+		}
+		return fileChunkReaderAt(Pt, File, Async.FileOffset())
 	}
 	mapping := Mapped.Bytes()
 	// What the mapping skipped. A file that opens with a UTF-8 byte-order
@@ -3707,7 +3983,12 @@ func (ev *EditorView) chunkReader() fileChunkReader {
 	if !ok || len(mapping) == 0 || len(orig) != len(mapping) || &orig[0] != &mapping[0] {
 		return decline
 	}
+	return fileChunkReaderAt(Pt, File, base)
+}
 
+// fileChunkReaderAt reads the stretches of Pt that are still its original
+// buffer out of File, whose contents that buffer is from base onward.
+func fileChunkReaderAt(Pt *piecetable.PieceTable, File vfs.ReadAtCloser, base int64) fileChunkReader {
 	return func(ctx context.Context, dst []byte, offset, length int) (int, bool) {
 		if dst == nil || length <= 0 || length > len(dst) {
 			return 0, false
@@ -3941,24 +4222,26 @@ func (ev *EditorView) StartIndexing() {
 		// read still reports having reached the end rather than looking as
 		// though it stopped short.
 		scannedTo.Store(int64(absPos))
-		// 256KB chunks to match AsyncBuffer, which is what the piece table
-		// reads through when the file cannot be read directly.
+		// How much one step reads through the piece table when the file
+		// cannot be read directly. The read-ahead below covers sixteen of
+		// them.
 		const fallbackChunk = 256 * 1024
 
 		// A file that can be read directly is read in much larger pieces —
-		// see chunkReader. The buffer it lands in is borrowed for the scan
-		// rather than allocated per scan: a resume fires 400 ms after every
-		// burst of typing, and 4 MB a time adds up.
-		scanBuf, _ := indexScanBuffers.Get().(*[]byte)
-		if scanBuf == nil {
-			b := make([]byte, indexReadChunk)
-			scanBuf = &b
-		}
-		defer indexScanBuffers.Put(scanBuf)
+		// see chunkReader — and a piece ahead of the scan. The buffers they
+		// land in are borrowed for the scan rather than allocated per scan:
+		// a resume fires 400 ms after every burst of typing, and 4 MB a time
+		// adds up.
+		ahead := newIndexReadAhead(ctx, readFromFile)
+		defer ahead.close()
 
 		pendingOffsets := make([]int, 0, 10000)
 		lineLen := 0
 		wrapUnsafe := false
+		// When the offsets were last handed to the UI thread; the zero time
+		// hands the first ones over at once, so the top of a file shows up
+		// as soon as it has been read.
+		var handedOver time.Time
 
 		for absPos < maxSize {
 			select {
@@ -3975,21 +4258,18 @@ func (ev *EditorView) StartIndexing() {
 			// so the offsets this produces describe the text as edited rather
 			// than the file as it sits on disk. That is what lets a scan
 			// interrupted by an edit resume instead of starting over.
-			if buf != nil {
-				// 16 chunks of 256KB = 4MB read-ahead sliding window.
-				readAhead := 16
-				for i := 0; i < readAhead; i++ {
-					p := absPos + i*fallbackChunk
-					if p < maxSize {
-						_, _ = buf.Read(p, fallbackChunk)
-					}
-				}
-			}
 			var data []byte
 			var err error
-			if n, ok := readFromFile(ctx, *scanBuf, absPos, min(indexReadChunk, maxSize-absPos)); ok {
-				data = (*scanBuf)[:n]
+			if read, ok := ahead.readAt(absPos, min(indexReadChunk, maxSize-absPos), maxSize); ok {
+				data = read
 			} else {
+				if buf != nil {
+					// A 4 MB window ahead of the scan. Prefetch only starts
+					// the fetches; Read would also assemble a copy of each
+					// window just for it to be dropped, sixteen times the
+					// bytes the scan itself reads.
+					buf.Prefetch(absPos, 16*fallbackChunk)
+				}
 				// Reading through the piece table copies what it hands back,
 				// so it asks for a chunk rather than a whole window.
 				take := min(fallbackChunk, maxSize-absPos)
@@ -4010,24 +4290,28 @@ func (ev *EditorView) StartIndexing() {
 				break
 			}
 			var unsafe bool
-			lineLen, unsafe = scanEditorWrapSafety(data, lineLen)
+			pendingOffsets, lineLen, unsafe = scanLineStarts(pendingOffsets, data, absPos, lineLen)
 			if unsafe && !wrapUnsafe {
 				ev.postUnsafeWordWrap(sessionID, ctx)
 				wrapUnsafe = true
 			}
 
-			pendingOffsets = piecetable.AppendNewlineOffsets(pendingOffsets, data, absPos)
-
 			absPos += len(data)
 			scannedTo.Store(int64(absPos))
 
-			// Update UI in 5000-line batches, or immediately when targetLine is reached, to avoid UI thread congestion
-			if len(pendingOffsets) >= 5000 || absPos >= maxSize || (ev.TargetLine != -1 && Li.LineCount()+len(pendingOffsets) > ev.TargetLine) {
+			// Hand the offsets over at most every indexBatchInterval, and at
+			// once at the end or on reaching the line a reopened file goes
+			// back to. Each hand-over costs the UI thread a frame, and on a
+			// 1 GB log one every 4 MB read was some 250 frames of the Loading
+			// screen before the editor could show that line.
+			if (len(pendingOffsets) >= 5000 && time.Since(handedOver) >= indexBatchInterval) ||
+				absPos >= maxSize || (ev.TargetLine != -1 && Li.LineCount()+len(pendingOffsets) > ev.TargetLine) {
 				currentBatch := pendingOffsets
 				batchEnd := absPos
 				indexed += len(currentBatch)
 				batches++
-				pendingOffsets = make([]int, 0, 10000)
+				handedOver = time.Now()
+				pendingOffsets = make([]int, 0, max(10000, len(currentBatch)))
 
 				uiFrames.PostTask(func() {
 					if ctx.Err() != nil || ev.editSession != sessionID {
@@ -4118,7 +4402,23 @@ func (ev *EditorView) TryClose() *vtui.Window {
 	return dlg
 }
 
+// GetKeyLabels returns the key bar captions. The frame manager asks for them
+// before every frame, and resolving all 96 of them takes long enough to make
+// a paste of a megabyte take half a minute (unxed/f4#2157), so they are
+// resolved again only when they are old or what they are made of changed.
 func (ev *EditorView) GetKeyLabels() *vtui.KeySet {
+	now := time.Now()
+	if ev.keyLabels.fresh(ev.Codepage, now) {
+		cp := *ev.keyLabels.set
+		return &cp
+	}
+	set := ev.buildKeyLabels()
+	ev.keyLabels.store(set, ev.Codepage, now)
+	cp := *set
+	return &cp
+}
+
+func (ev *EditorView) buildKeyLabels() *vtui.KeySet {
 	nextCp := vfs.GetNextFastSwitchCodepage(ev.Codepage)
 	nextCpName := vfs.DisplayCodepageName(nextCp)
 
@@ -4325,7 +4625,7 @@ func (ev *EditorView) Replace(pattern, replacement string, caseSensitive, revers
 	if all {
 		session := ev.editSession
 		vtui.RunAsync(func(ctx *vtui.TaskContext) {
-			defer ev.guardMapping("replacing")()
+			defer ev.guardMappingFor("replacing", ctx)()
 			// Dropping this error used to turn a not-yet-loaded buffer into an
 			// empty one, so [ Replace all ] on a large file reported "not
 			// found" and changed nothing.
@@ -4384,12 +4684,17 @@ func (ev *EditorView) Replace(pattern, replacement string, caseSensitive, revers
 	// user, or left by a previous Cancel) is prompted as-is: re-searching
 	// from its start could pick a wider match (regex "a+" around a
 	// one-character selection) and silently replace more than was selected.
+	// Only the selection is read: the whole buffer, as this once read, is a
+	// copy of the file, and on a chunk buffer holding part of it the read
+	// failed and a wider match than the selection was prompted instead.
 	if ev.SelActive {
 		selMin, selMax := ev.GetSelectionRange()
-		if data, err := ev.Pt.Bytes(); err == nil && selMax > selMin &&
-			selectionIsMatch(data[selMin:selMax], pattern, caseSensitive, re) {
-			st.promptAt(data, selMin, selMax-selMin)
-			return
+		if selMax > selMin {
+			if sel, err := ev.Pt.GetRange(selMin, selMax-selMin); err == nil &&
+				selectionIsMatch(sel, pattern, caseSensitive, re) {
+				st.promptMatch(sel, selMin)
+				return
+			}
 		}
 	}
 	st.searchFrom = ev.searchSeedOffset(reverse, true)
@@ -4852,6 +5157,48 @@ func (ev *EditorView) ReloadWithCodepage(cpID int) {
 	if ev.Codepage == cpID {
 		return
 	}
+	if ev.codepageRaw == nil {
+		if _, chunked := ev.Pt.GetOriginalBuffer().(*AsyncBuffer); chunked {
+			ev.readTextForCodepage(cpID)
+			return
+		}
+	}
+	ev.reloadWithCodepage(cpID, nil)
+}
+
+// readTextForCodepage reads the whole text of a chunk-buffered file for a
+// codepage switch, and switches once it has. The buffer keeps only the part
+// of the file read last, so Pt.Bytes fails on it, and reading the rest takes
+// as long as the file takes to arrive — the whole download, for a remote
+// one. That is done off the UI thread, and given up on when the text changes,
+// the editor closes or another switch is asked for in the meantime.
+func (ev *EditorView) readTextForCodepage(cpID int) {
+	if ev.codepageRead != nil {
+		ev.codepageRead()
+	}
+	Pt, read, session := ev.Pt, ev.chunkReader(), ev.editSession
+	task := vtui.RunAsync(func(ctx *vtui.TaskContext) {
+		data, err := readSearchSnapshot(ctx, Pt, read)
+		if err != nil && ctx.Err() == nil {
+			vtui.DebugLog("EDITOR: reading the text to switch codepage: %v", err)
+		}
+		ctx.RunOnUI(func() {
+			if err != nil || ctx.Err() != nil || ev.IsDone() || ev.Pt != Pt || ev.editSession != session {
+				return
+			}
+			ev.codepageRead = nil
+			ev.reloadWithCodepage(cpID, data)
+		})
+	})
+	ev.codepageRead = task.Cancel
+}
+
+// reloadWithCodepage is ReloadWithCodepage once the text can be had: text is
+// the whole of it when the caller has read it already, nil otherwise.
+func (ev *EditorView) reloadWithCodepage(cpID int, text []byte) {
+	if ev.Codepage == cpID {
+		return
+	}
 
 	// The piece table contains decoded text, not the original file bytes.
 	// Build the source stream once and reinterpret that same stream on every
@@ -4859,7 +5206,10 @@ func (ev *EditorView) ReloadWithCodepage(cpID int) {
 	// information when the intermediate codepage cannot represent all glyphs.
 	rawData := ev.codepageRaw
 	if rawData == nil {
-		bytes, err := ev.Pt.Bytes()
+		bytes, err := text, error(nil)
+		if bytes == nil {
+			bytes, err = ev.Pt.Bytes()
+		}
 		if err != nil {
 			return
 		}
@@ -5190,8 +5540,7 @@ func (ev *EditorView) selectWordUnderCursor() {
 			endOff += utf8.RuneLen(lineRunes[i])
 		}
 
-		ev.SelActive = true
-		ev.SelAnchorOffset = lineStart + startOff
+		ev.StartSelection(lineStart + startOff)
 		ev.CursorPos = endOff
 		ev.updateDesiredVisualCol()
 		ev.EnsureCursorVisible()
@@ -5311,6 +5660,60 @@ func editorTempSiblingWithToken(filesystem vfs.VFS, FilePath, token string) (str
 	return tempPath, nil
 }
 
+// editorSymlinkTarget is the file a symbolic link at path finally points
+// to; ok is false when path is not a link or cannot be resolved.
+func editorSymlinkTarget(ctx context.Context, filesystem vfs.VFS, path string) (string, bool) {
+	lstater, ok := filesystem.(interface {
+		Lstat(context.Context, string) (vfs.VFSItem, error)
+	})
+	if !ok {
+		return "", false
+	}
+	item, err := lstater.Lstat(ctx, path)
+	if err != nil || !item.IsSymlink {
+		return "", false
+	}
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil || target == "" {
+		return "", false
+	}
+	return target, true
+}
+
+// copyEditorStageInPlace rewrites path with the content of the stage,
+// keeping the file itself, and with it every hard link to it.
+func copyEditorStageInPlace(ctx context.Context, filesystem vfs.VFS, stage, path string) (err error) {
+	src, err := filesystem.Open(ctx, stage)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, src.Close()) }()
+	dst, err := filesystem.Create(vfs.WithDestinationOverwrite(ctx, true), path)
+	if err != nil {
+		return err
+	}
+	buf := make([]byte, 256<<10)
+	for off := int64(0); off < src.Size(); {
+		n, rerr := src.ReadAt(ctx, buf, off)
+		if n > 0 {
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				_ = dst.Close()
+				return werr
+			}
+			off += int64(n)
+		}
+		if rerr != nil && (!errors.Is(rerr, io.EOF) || off < src.Size()) {
+			_ = dst.Close()
+			return rerr
+		}
+		if n == 0 && rerr == nil {
+			_ = dst.Close()
+			return io.ErrUnexpectedEOF
+		}
+	}
+	return dst.Close()
+}
+
 func cleanupEditorStage(filesystem vfs.VFS, tempPath string) {
 	if filesystem == nil || tempPath == "" {
 		return
@@ -5334,7 +5737,38 @@ func (ev *EditorView) SaveToFile(afterSave func()) {
 	if rv, ok := ev.Vfs.(interface{ IsReadOnly() bool }); ok && rv.IsReadOnly() {
 		return
 	}
+	if !ev.readOnlyConsent && ev.fileIsReadOnly() {
+		// The save goes through a new file renamed over the old one, which
+		// the file's own permissions do not stop: without the question a
+		// read-only file was rewritten silently (f4#1981), as Far asks first.
+		dlg := vtui.ShowMessageEx(i18n.Msg("Editor.ReadOnlySaveTitle"),
+			fmt.Sprintf(i18n.Msg("Editor.ReadOnlySaveText"), vtui.TruncateMiddle(ev.Vfs.Base(ev.FilePath), 40)),
+			[]string{i18n.Msg("Editor.ReadOnlySaveButton"), i18n.Msg("vtui.Cancel")}, vtui.MessageWarn)
+		dlg.OnResult = func(res int) {
+			if res != 0 {
+				return
+			}
+			ev.readOnlyConsent = true
+			ev.saveToFile(afterSave, false)
+		}
+		return
+	}
 	ev.saveToFile(afterSave, false)
+}
+
+// fileIsReadOnly reports whether the local file being edited has no write
+// permission at all: the read-only attribute on Windows, no w bit on Unix.
+// A new file and a file that cannot be looked at are not read-only here; the
+// save itself reports what goes wrong with them.
+func (ev *EditorView) fileIsReadOnly() bool {
+	if ev.FilePath == "" || ev.CreateNewTarget || !fileops.IsLocalOSVFS(ev.Vfs) {
+		return false
+	}
+	info, err := os.Stat(ev.FilePath)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	return info.Mode().Perm()&0o222 == 0
 }
 
 // saveToFile writes the buffer to ev.FilePath. fullWrite disables the
@@ -5345,6 +5779,10 @@ func (ev *EditorView) SaveToFile(afterSave func()) {
 // would assemble it from the wrong bytes.
 func (ev *EditorView) saveToFile(afterSave func(), fullWrite bool) {
 	if ev.FilePath == "" || ev.Vfs == nil || ev.Saving {
+		return
+	}
+	if ev.textLost {
+		vtui.ShowMessage(" Error ", fmt.Sprintf("Cannot save:\n%v", errTextUnavailable), []string{"&Ok"})
 		return
 	}
 
@@ -5363,11 +5801,17 @@ func (ev *EditorView) saveToFile(afterSave func(), fullWrite bool) {
 	visStart := ev.Engine.VisualToLogical(ev.ScrollTopRow, 0)
 	CreateNewTarget := ev.CreateNewTarget
 	FilePath := ev.FilePath
+	// Captured here, on the UI thread, like every scan's: the save writes the
+	// unchanged text by reading it out of the file in large pieces.
+	readFromFile := ev.chunkReader()
 
 	vtui.RunAsync(func(ctx *vtui.TaskContext) {
 		// CancelIndexing only signals the worker. Join it before the save can
 		// replace or close the mapping it may still be reading.
 		ev.WaitForIndexing()
+		// The mapping as the save found it: the one its guard below counts
+		// it a reader of, and the one releaseMappingForSave lets go of.
+		mapped := ev.Mapped
 		// The writer reads the unchanged pieces straight out of the mapping.
 		defer ev.guardMapping("saving")()
 		// To preserve original file ownership, permissions and xattrs (crucial for root-owned files),
@@ -5377,8 +5821,22 @@ func (ev *EditorView) saveToFile(afterSave func(), fullWrite bool) {
 		//needsBufferRecovery := oldAsync != nil && ev.Pt.GetOriginalBuffer() == oldAsync
 
 		capabilities := ev.Vfs.GetCapabilities()
+		// Saving through a symbolic link writes the file it points to:
+		// renaming the new content over the link itself turned the link
+		// into a separate copy (f4#1861). The editor keeps the link's name.
+		writePath := FilePath
+		if !CreateNewTarget && fileops.IsLocalOSVFS(ev.Vfs) {
+			if target, ok := editorSymlinkTarget(ctx.Context, ev.Vfs, FilePath); ok {
+				writePath = target
+			}
+		}
 		// Capture original metadata to restore it after atomic rename
-		originalStat, statErr := ev.Vfs.Stat(ctx.Context, FilePath)
+		originalStat, statErr := ev.Vfs.Stat(ctx.Context, writePath)
+		// A file with other hard links is rewritten in place: a rename would
+		// give this name a new file and leave the other names on the old
+		// content (f4#1861).
+		keepLinks := statErr == nil && !CreateNewTarget && fileops.IsLocalOSVFS(ev.Vfs) &&
+			originalStat.HasMetadata(vfs.MetadataNlink) && originalStat.Nlink > 1
 		if CreateNewTarget {
 			var destinationErr error
 			switch {
@@ -5416,7 +5874,7 @@ func (ev *EditorView) saveToFile(afterSave func(), fullWrite bool) {
 		var f io.WriteCloser
 		var err error
 		if useTemp {
-			tempPath, err = editorTempSibling(ev.Vfs, FilePath)
+			tempPath, err = editorTempSibling(ev.Vfs, writePath)
 		}
 
 		// A file system that can assemble a file out of pieces of another
@@ -5428,7 +5886,7 @@ func (ev *EditorView) saveToFile(afterSave func(), fullWrite bool) {
 		if err == nil {
 			if patcher, ok := ev.Vfs.(vfs.InPlacePatcher); ok && ev.Codepage == 65001 && !ev.Utf8BOM && !CreateNewTarget && !fullWrite {
 				if pieces, ok := patchPiecesFromTable(ev.Pt); ok {
-					perr := patcher.PatchInPlace(ctx.Context, FilePath, pieces)
+					perr := patcher.PatchInPlace(ctx.Context, writePath, pieces)
 					if perr == nil {
 						saved = true
 						// This one writes through to the destination itself, so
@@ -5449,7 +5907,7 @@ func (ev *EditorView) saveToFile(afterSave func(), fullWrite bool) {
 		if !saved && err == nil {
 			if delta, isDelta := ev.Vfs.(vfs.DeltaWriter); isDelta && useTemp && ev.Codepage == 65001 && !ev.Utf8BOM && !fullWrite {
 				if pieces, ok := patchPiecesFromTable(ev.Pt); ok {
-					perr := delta.PatchFile(vfs.WithDestinationOverwrite(ctx.Context, false), FilePath, tempPath, pieces)
+					perr := delta.PatchFile(vfs.WithDestinationOverwrite(ctx.Context, false), writePath, tempPath, pieces)
 					if perr == nil {
 						saved = true
 					} else {
@@ -5459,12 +5917,24 @@ func (ev *EditorView) saveToFile(afterSave func(), fullWrite bool) {
 			}
 		}
 
+		// Writing straight into the destination truncates it first, which
+		// Windows refuses for a mapped file. The destination may be the mapped
+		// file, and it is rewritten either way, so the text is kept in memory.
+		var release *mappingRelease
+		if !saved && !useTemp && err == nil && !CreateNewTarget {
+			release, err = ev.releaseForSave(ctx, ev.Pt, mapped, oldAsync, writePath, true)
+		}
+		if !useTemp {
+			// The file is the destination, and is rewritten from its start:
+			// what it holds at an offset is soon no longer the text.
+			readFromFile = func(context.Context, []byte, int, int) (int, bool) { return 0, false }
+		}
 		if saved {
 			f = nopWriteCloser{}
 		} else if useTemp && err == nil {
 			f, err = ev.Vfs.Create(vfs.WithDestinationOverwrite(ctx.Context, false), tempPath)
 		} else if err == nil {
-			f, err = ev.Vfs.Create(vfs.WithDestinationOverwrite(ctx.Context, !CreateNewTarget), FilePath)
+			f, err = ev.Vfs.Create(vfs.WithDestinationOverwrite(ctx.Context, !CreateNewTarget), writePath)
 		}
 		if err == nil && useTemp && !saved {
 			// os.Create-style APIs commonly start at 0666/umask (often 0644).
@@ -5502,31 +5972,8 @@ func (ev *EditorView) saveToFile(afterSave func(), fullWrite bool) {
 					saveErr = errWrite
 				}
 			}
-			curr := 0
-			total := ev.Pt.Size()
-			for curr < total && saveErr == nil {
-				if ctx.Err() != nil {
-					saveErr = ctx.Err()
-					break
-				}
-				take := 256 * 1024
-				if curr+take > total {
-					take = total - curr
-				}
-				data, errRange := ev.Pt.GetRange(curr, take)
-				if errRange == piecetable.ErrLoading {
-					time.Sleep(20 * time.Millisecond)
-					continue
-				}
-				if errRange != nil {
-					saveErr = errRange
-					break
-				}
-				if _, errWrite := f.Write(data); errWrite != nil {
-					saveErr = errWrite
-					break
-				}
-				curr += len(data)
+			if saveErr == nil {
+				saveErr = writeTableText(ctx.Context, f, ev.Pt, readFromFile)
 			}
 		} else {
 			bytes, errBytes := ev.Pt.Bytes()
@@ -5570,13 +6017,43 @@ func (ev *EditorView) saveToFile(afterSave func(), fullWrite bool) {
 		// unretryable after a failed finalization.
 		oldBackingClosed := false
 		if useTemp {
-			// Windows does not allow replacing a local file while our reader handle
-			// is open. A full local save has already read every piece still referenced
-			// by the piece table, so its AsyncBuffer remains a usable recovery snapshot
-			// after cancellation. Remote VFS handles stay open: their Rename can have
-			// an unknown/partial outcome and closing a lazy source there would strand
-			// the editor precisely when recovery matters most.
-			if fileops.IsLocalOSVFS(ev.Vfs) {
+			// Windows will not rewrite a file that is mapped, and an in-place
+			// rewrite that fails leaves nothing to read the old text back
+			// from, so that keeps a copy of the text first. A rename keeps the
+			// mapping unless it is refused (renameOverMapping), but not a
+			// chunk buffer: that reads through the handle closed below.
+			if !CreateNewTarget {
+				var releaseErr error
+				if keepLinks {
+					release, releaseErr = ev.releaseForSave(ctx, ev.Pt, mapped, oldAsync, writePath, true)
+				} else {
+					release, releaseErr = ev.releaseChunksForSave(ctx, ev.Pt, oldAsync, writePath, false)
+				}
+				if releaseErr != nil {
+					// Nothing has been replaced and the mapping is back
+					// where it was; the stage is of no further use.
+					cleanupEditorStage(ev.Vfs, tempPath)
+					ctx.RunOnUI(func() {
+						ev.Saving = false
+						vtui.ShowMessage(" Error ", fmt.Sprintf("Failed to save:\n%v", releaseErr), []string{"&Ok"})
+					})
+					return
+				}
+			}
+			// Windows does not allow replacing a local file while our reader
+			// handle is open. The piece table no longer reads through it: a
+			// mapping holds the pages it reads without one, and the release
+			// above pointed a chunk buffer's table at a copy of the text or at
+			// a stand-in that recoverMapping replaces if the save fails. Leaning
+			// on the chunk buffer having every piece loaded, as this once did,
+			// stopped being possible when it began to evict. Everywhere else
+			// the handles stay open until the reopen below: a rename leaves
+			// them reading the old file, which is what a failed save goes back
+			// to. Remote VFS handles stay open too: their Rename can have an
+			// unknown/partial outcome and closing a lazy source there would
+			// strand the editor precisely when recovery matters most.
+			if releaseMappingBeforeReplace && fileops.IsLocalOSVFS(ev.Vfs) &&
+				(oldFile == nil || fileIs(oldFile, writePath)) {
 				if oldAsync != nil {
 					oldAsync.Close()
 				}
@@ -5585,8 +6062,32 @@ func (ev *EditorView) saveToFile(afterSave func(), fullWrite bool) {
 				}
 				oldBackingClosed = true
 			}
-			renameCtx := vfs.WithDestinationOverwrite(ctx.Context, !CreateNewTarget)
-			if err := ev.Vfs.Rename(renameCtx, tempPath, FilePath); err != nil {
+			if keepLinks {
+				if err := copyEditorStageInPlace(ctx.Context, ev.Vfs, tempPath, writePath); err != nil {
+					// The stage still holds the whole new text; it stays.
+					ctx.RunOnUI(func() {
+						ev.Saving = false
+						ev.adoptRecoveredBacking(ev.Pt, release, nil, nil, nil, true)
+						vtui.ShowMessage(" Error ", fmt.Sprintf("Failed to write the file in place:\n%v\n\nThe new text is kept in:\n%s", err, tempPath), []string{"&Ok"})
+					})
+					return
+				}
+				cleanupEditorStage(ev.Vfs, tempPath)
+			} else if err := func() (err error) {
+				rename := func() error {
+					return ev.Vfs.Rename(vfs.WithDestinationOverwrite(ctx.Context, !CreateNewTarget), tempPath, writePath)
+				}
+				if CreateNewTarget {
+					return rename()
+				}
+				// A table on a chunk buffer was released above; this one
+				// releases only a mapping, and only if the rename needs it.
+				released, err := ev.renameOverMapping(ctx, ev.Pt, mapped, writePath, rename)
+				if released != nil {
+					release = released
+				}
+				return err
+			}(); err != nil {
 				// Do not remove the staged path after an uncertain/partial rename.
 				// A remote provider may have committed the move and merely lost the
 				// response (or failed while removing its backup). In that state the
@@ -5598,8 +6099,10 @@ func (ev *EditorView) saveToFile(afterSave func(), fullWrite bool) {
 				if !fileops.OperationMustNotRetry(err) {
 					cleanupEditorStage(ev.Vfs, tempPath)
 				}
+				recFile, recMapped, recBuf, recOK := recoverMapping(ev.Vfs, release, writePath)
 				ctx.RunOnUI(func() {
 					ev.Saving = false
+					ev.adoptRecoveredBacking(ev.Pt, release, recFile, recMapped, recBuf, recOK)
 					vtui.ShowMessage(" Error ", fmt.Sprintf("Failed to finalize save (rename failed):\n%v", err), []string{"&Ok"})
 				})
 				return
@@ -5613,17 +6116,31 @@ func (ev *EditorView) saveToFile(afterSave func(), fullWrite bool) {
 			}
 		}
 
-		// Restore original metadata (owner, group, perms, times). Remote VFSes may
-		// explicitly not support attributes; local failures are a committed but
-		// user-visible partial save and must not be silently ignored.
+		// Restore original metadata (owner, group, perms). The times are not part
+		// of it: the file was just written, and putting its old modification time
+		// back made every save look like no save at all to make, backup tools and
+		// the file's own properties (f4#1817). Remote VFSes may explicitly not
+		// support attributes; local failures are a committed but user-visible
+		// partial save and must not be silently ignored.
 		var metadataErr error
 		if statErr == nil {
-			if attrErr := ev.Vfs.SetAttributes(ctx.Context, finalFilePath, originalStat); attrErr != nil && fileops.IsLocalOSVFS(ev.Vfs) {
+			restore := originalStat
+			restore.MTime = time.Time{}
+			restore.ATime = time.Time{}
+			if attrErr := ev.Vfs.SetAttributes(ctx.Context, finalFilePath, restore); attrErr != nil && fileops.IsLocalOSVFS(ev.Vfs) {
 				metadataErr = attrErr
 			}
 		}
 
 		newFile, err := ev.Vfs.Open(ctx.Context, finalFilePath)
+		// With the mapping released the piece table has nothing to read but
+		// the file it is about to be rebuilt from, so a failed reopen is worth
+		// another try, and not under a context the user may have cancelled.
+		textLost := false
+		if err != nil && release != nil && !release.copied {
+			newFile, err = reopenReleasedFile(ev.Vfs, finalFilePath)
+			textLost = err != nil
+		}
 		var newPt *piecetable.PieceTable
 		var newEngine *textlayout.WrapEngine
 		var newBuf *AsyncBuffer
@@ -5636,7 +6153,8 @@ func (ev *EditorView) saveToFile(afterSave func(), fullWrite bool) {
 				// as mappable as the one that was opened, and dropping to the
 				// chunk buffer here would quietly cost every later search the
 				// copy that mapping avoids.
-				if ev.Mapped != nil && config.App.EditorMemoryMap {
+				if mapped != nil && config.App.EditorMemoryMap &&
+					CanMemoryMapFile(ctx.Context, ev.Vfs, finalFilePath) {
 					mapOffset := int64(0)
 					if newUTF8BOM {
 						mapOffset = vfs.UTF8BOMSize
@@ -5705,6 +6223,7 @@ func (ev *EditorView) saveToFile(afterSave func(), fullWrite bool) {
 				ev.Modified = false
 				ev.UnsavedBaseline = false
 				ev.CreateNewTarget = false
+				ev.notify(EventSave)
 				if afterSave != nil {
 					afterSave()
 				}
@@ -5747,10 +6266,82 @@ func (ev *EditorView) saveToFile(afterSave func(), fullWrite bool) {
 				ev.cleanState = ev.Pt.GetState()
 				ev.codepageRaw = nil
 				ev.edited = false
+				if textLost {
+					ev.noteTextLost()
+					return
+				}
 				vtui.ShowMessage(" Warning ", fmt.Sprintf("File content was saved, but the file could not be reopened:\n%v", err), []string{"&Ok"})
 			}
 		})
 	})
+}
+
+// StartSelection starts a linear selection from anchor to the cursor. Every
+// place that starts one goes through it, so whatever a selection keeps besides
+// its anchor is reset in one place (persistent blocks, f4#1729).
+func (ev *EditorView) StartSelection(anchor int) {
+	ev.SelActive = true
+	ev.SelAnchorOffset = anchor
+	ev.selFrozen = false
+}
+
+// selectionTakesInput is true when typing, Enter, Tab and Backspace replace
+// the selection rather than work at the cursor: always, except for a
+// persistent block (f4#1729).
+func (ev *EditorView) selectionTakesInput() bool {
+	return (ev.SelActive && !ev.selFrozen) || (ev.RectSelActive && !ev.rectFrozen)
+}
+
+// StartRectSelection starts a vertical block at line and visual column col,
+// its far corner following the cursor.
+func (ev *EditorView) StartRectSelection(line, col int) {
+	ev.RectSelActive = true
+	ev.rectSelStartLine = line
+	ev.rectSelStartCol = col
+	ev.rectFrozen = false
+}
+
+// rectSelEnd is the far corner of the vertical block: the cursor, or where a
+// persistent block was left (f4#1729).
+func (ev *EditorView) rectSelEnd() (line, col int) {
+	if ev.rectFrozen {
+		return ev.rectEndLine, ev.rectEndCol
+	}
+	return ev.CursorLine, ev.getVisualColOf(ev.CursorLine, ev.CursorPos)
+}
+
+// shiftFrozenBlock keeps a persistent block on its text when the buffer
+// changes at offset by delta bytes (LineIndex.OnEdit).
+func (ev *EditorView) shiftFrozenBlock(offset, delta int) {
+	if ev.rectFrozen {
+		// Lines that come or go above a vertical block move it.
+		lines := ev.Li.LineCount()
+		if moved := lines - ev.rectLines; moved != 0 && offset <= ev.Li.GetLineOffset(min(ev.rectSelStartLine, ev.rectEndLine)) {
+			ev.rectSelStartLine += moved
+			ev.rectEndLine += moved
+		}
+		ev.rectLines = lines
+	}
+	if !ev.selFrozen {
+		return
+	}
+	shift := func(pos int) int {
+		if delta > 0 {
+			if pos >= offset {
+				return pos + delta
+			}
+			return pos
+		}
+		if pos >= offset-delta {
+			return pos + delta
+		}
+		if pos > offset {
+			return offset
+		}
+		return pos
+	}
+	ev.SelAnchorOffset = shift(ev.SelAnchorOffset)
+	ev.selEndOffset = shift(ev.selEndOffset)
 }
 
 func (ev *EditorView) GetSelectionRange() (int, int) {
@@ -5758,6 +6349,9 @@ func (ev *EditorView) GetSelectionRange() (int, int) {
 		return 0, 0
 	}
 	cursorOffset := ev.Li.GetLineOffset(ev.CursorLine) + ev.CursorPos
+	if ev.selFrozen {
+		cursorOffset = min(max(ev.selEndOffset, 0), ev.Pt.Size())
+	}
 	min, max := ev.SelAnchorOffset, cursorOffset
 	if min > max {
 		min, max = max, min
@@ -5777,7 +6371,7 @@ func (ev *EditorView) InsertTextAtCursor(data []byte) {
 	}
 	ev.noteBufferEdit()
 	ev.saveUndo(opOther)
-	if ev.SelActive || ev.RectSelActive {
+	if ev.selectionTakesInput() {
 		ev.inGroup = true
 		ev.DeleteSelection()
 		ev.inGroup = false
@@ -5804,11 +6398,9 @@ func (ev *EditorView) InsertTextAtCursor(data []byte) {
 	}
 }
 
-// deleteSpacersForward removes every run of spaces and tabs starting
-// at the cursor, stopping at the first non-spacer byte (or EOF). No-
-// op when the cursor is already on a non-spacer. Matches FAR's
-// Ctrl+Del behaviour word-for-word — "spacer" is the same tokeniser
-// term the issue uses.
+// DeleteSpacersForward removes the spacer run beginning at the cursor. FAR's
+// Ctrl+T/Ctrl+Del uses this same word-boundary behavior: when the cursor is in
+// whitespace it removes the separators up to the next word.
 func (ev *EditorView) DeleteSpacersForward() {
 	offset := ev.Li.GetLineOffset(ev.CursorLine) + ev.CursorPos
 	total := ev.Pt.Size()
@@ -5839,60 +6431,7 @@ func (ev *EditorView) DeleteSpacersForward() {
 func (ev *EditorView) CopySelection() {
 	if ev.RectSelActive {
 		GlobalLastClipboardWasRectangular = true
-		minY, maxY := ev.rectSelStartLine, ev.CursorLine
-		if minY > maxY {
-			minY, maxY = maxY, minY
-		}
-		minX, maxX := ev.rectSelStartCol, ev.getVisualColOf(ev.CursorLine, ev.CursorPos)
-		if minX > maxX {
-			minX, maxX = maxX, minX
-		}
-
-		var lines []string
-		for y := minY; y <= maxY; y++ {
-			lineStart := ev.Li.GetLineOffset(y)
-			lineLen := ev.GetLineLength(y)
-			lineData, _ := ev.Pt.GetRange(lineStart, lineLen)
-
-			var piece []rune
-			visualCol := 0
-			clusters := editorGraphemes(lineData)
-			tabSize := ev.TabSize
-			if tabSize <= 0 {
-				tabSize = 8
-			}
-
-			for _, cluster := range clusters {
-				rw := cluster.width
-				if cluster.text == "\t" {
-					rw = tabSize - (visualCol % tabSize)
-				}
-
-				if visualCol >= minX && visualCol < maxX {
-					piece = append(piece, []rune(cluster.text)...)
-				} else if visualCol < minX && visualCol+rw > minX {
-					piece = append(piece, ' ')
-				}
-
-				visualCol += rw
-				if visualCol >= maxX {
-					break
-				}
-			}
-
-			if visualCol < maxX {
-				needed := maxX - visualCol
-				if visualCol < minX {
-					needed = maxX - minX
-				}
-				piece = append(piece, []rune(strings.Repeat(" ", needed))...)
-			}
-
-			lines = append(lines, string(piece))
-		}
-
-		text := strings.Join(lines, "\n")
-		terminal.SetF4Clipboard(text)
+		terminal.SetF4Clipboard(ev.rectSelectionText())
 		return
 	}
 
@@ -5906,6 +6445,62 @@ func (ev *EditorView) CopySelection() {
 			vtui.DebugLog("EDITOR: Copied %d bytes to clipboard", max-min)
 		}
 	}
+}
+
+// rectSelectionText extracts the selected visual columns from each logical
+// line. Line terminators are deliberately outside the rectangle, whether the
+// file uses LF or CRLF.
+func (ev *EditorView) rectSelectionText() string {
+	endLine, endCol := ev.rectSelEnd()
+	minY, maxY := ev.rectSelStartLine, endLine
+	if minY > maxY {
+		minY, maxY = maxY, minY
+	}
+	minX, maxX := ev.rectSelStartCol, endCol
+	if minX > maxX {
+		minX, maxX = maxX, minX
+	}
+	if minY < 0 || maxY >= ev.Li.LineCount() || minX == maxX {
+		return ""
+	}
+
+	lines := make([]string, 0, maxY-minY+1)
+	for y := minY; y <= maxY; y++ {
+		lineStart := ev.Li.GetLineOffset(y)
+		lineLen := ev.GetLineLength(y)
+		lineData, _ := ev.Pt.GetRange(lineStart, lineLen)
+
+		var piece []rune
+		visualCol := 0
+		tabSize := ev.TabSize
+		if tabSize <= 0 {
+			tabSize = 8
+		}
+		for _, cluster := range editorGraphemes(lineData) {
+			rw := cluster.width
+			if cluster.text == "\t" {
+				rw = tabSize - (visualCol % tabSize)
+			}
+			if visualCol >= minX && visualCol < maxX {
+				piece = append(piece, []rune(cluster.text)...)
+			} else if visualCol < minX && visualCol+rw > minX {
+				piece = append(piece, ' ')
+			}
+			visualCol += rw
+			if visualCol >= maxX {
+				break
+			}
+		}
+		if visualCol < maxX {
+			needed := maxX - visualCol
+			if visualCol < minX {
+				needed = maxX - minX
+			}
+			piece = append(piece, []rune(strings.Repeat(" ", needed))...)
+		}
+		lines = append(lines, string(piece))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (ev *EditorView) PasteRectangular(text string, targetCol int) {
@@ -5934,10 +6529,11 @@ func (ev *EditorView) PasteRectangular(text string, targetCol int) {
 	ev.saveUndo(opOther)
 	ev.Modified = true
 
+	lineEnding := ev.preferredLineEnding(ev.Li.LineCount() - 1)
 	for ev.Li.LineCount() < neededLines {
 		offset := ev.Pt.Size()
-		ev.Pt.Insert(offset, []byte("\n"))
-		ev.Li.UpdateAfterInsert(offset, []byte("\n"))
+		ev.Pt.Insert(offset, lineEnding)
+		ev.Li.UpdateAfterInsert(offset, lineEnding)
 	}
 	ev.Engine.InvalidateFrom(ev.CursorLine)
 
@@ -6024,11 +6620,12 @@ func (ev *EditorView) PasteText(text string) {
 
 func (ev *EditorView) DeleteSelection() {
 	if ev.RectSelActive {
-		minY, maxY := ev.rectSelStartLine, ev.CursorLine
+		endLine, endCol := ev.rectSelEnd()
+		minY, maxY := ev.rectSelStartLine, endLine
 		if minY > maxY {
 			minY, maxY = maxY, minY
 		}
-		minX, maxX := ev.rectSelStartCol, ev.getVisualColOf(ev.CursorLine, ev.CursorPos)
+		minX, maxX := ev.rectSelStartCol, endCol
 		if minX > maxX {
 			minX, maxX = maxX, minX
 		}
@@ -6169,7 +6766,8 @@ func (ev *EditorView) preferredLineEnding(line int) []byte {
 // that line: Shift+Down over one line selects one line, not two.
 func (ev *EditorView) selectedLineSpan() (int, int) {
 	if ev.RectSelActive {
-		first, last := ev.rectSelStartLine, ev.CursorLine
+		endLine, _ := ev.rectSelEnd()
+		first, last := ev.rectSelStartLine, endLine
 		if first > last {
 			first, last = last, first
 		}
@@ -6204,22 +6802,29 @@ func (ev *EditorView) DuplicateLines() {
 	if first < 0 {
 		first = 0
 	}
-	ev.EnsureIndexedToLine(last + 1)
-	if last >= ev.Li.LineCount() {
-		last = ev.Li.LineCount() - 1
+	lineCount := ev.Li.LineCount()
+	if first >= lineCount {
+		return
+	}
+	if last >= lineCount {
+		last = lineCount - 1
 	}
 	if last < first {
 		return
 	}
 
 	start := ev.Li.GetLineOffset(first)
-	end := ev.Pt.Size()
-	terminated := last+1 < ev.Li.LineCount()
-	if terminated {
-		end = ev.Li.GetLineOffset(last + 1)
-	}
-	if end < start {
+	lastStart := ev.Li.GetLineOffset(last)
+	end, terminated, ok := ev.findLineEnd(lastStart)
+	if !ok || end < start {
 		return
+	}
+	// Keep the next line visible to the incremental index update. The line
+	// scanner may not have reached it yet; adding just this boundary is enough
+	// for UpdateAfterInsert to preserve both the new copy and the old next line,
+	// without scanning the rest of the file on the UI thread.
+	if terminated {
+		ev.Li.AppendOffsets([]int{end}, ev.Pt.Size())
 	}
 
 	block, err := ev.Pt.GetRange(start, end-start)
@@ -6271,6 +6876,35 @@ func (ev *EditorView) DuplicateLines() {
 	ev.CursorPos = newOffset - ev.Li.GetLineOffset(ev.CursorLine)
 	ev.updateDesiredVisualCol()
 	ev.EnsureCursorVisible()
+}
+
+// findLineEnd returns the first byte after the newline terminating the line
+// that starts at start. It deliberately does not extend the global line
+// index: commands such as duplicate-line must remain responsive while a large
+// file is being indexed in the background. The bytes read here are only the
+// line being copied, not the unindexed remainder of the file.
+func (ev *EditorView) findLineEnd(start int) (end int, terminated, ok bool) {
+	size := ev.Pt.Size()
+	if start < 0 || start > size {
+		return 0, false, false
+	}
+	if start == size {
+		return size, false, true
+	}
+
+	const chunkSize = 256 * 1024
+	for pos := start; pos < size; {
+		take := min(chunkSize, size-pos)
+		data, err := ev.Pt.GetRange(pos, take)
+		if err != nil || len(data) == 0 {
+			return 0, false, false
+		}
+		if idx := bytes.IndexByte(data, '\n'); idx >= 0 {
+			return pos + idx + 1, true, true
+		}
+		pos += len(data)
+	}
+	return size, false, true
 }
 
 // trailingLineTerminator returns the end-of-line bytes data ends with, or nil
@@ -6593,10 +7227,13 @@ const searchSnapshotReadAhead = 8
 // buffer". Reading forward in bounded steps and retrying on ErrLoading lets
 // the reads themselves pull the file in, the way StartIndexing does.
 //
-// This blocks, and the chunks it waits for are stored by tasks posted to the
-// UI thread, so it must only be called from a background goroutine: on the UI
-// thread it would be waiting for work that only the UI thread can do.
-func readSearchSnapshot(ctx *vtui.TaskContext, Pt *piecetable.PieceTable) ([]byte, error) {
+// read, when not nil, is a chunkReader: the stretches of the original it can
+// read come straight out of the file, a window at a time.
+//
+// This blocks until the data has arrived. The chunk buffer's fetches store
+// what they read themselves, so it may be called on the UI thread, which it
+// then holds for as long as reading the file takes.
+func readSearchSnapshot(ctx *vtui.TaskContext, Pt *piecetable.PieceTable, read fileChunkReader) ([]byte, error) {
 	size := Pt.Size()
 	if size == 0 {
 		return nil, nil
@@ -6612,12 +7249,24 @@ func readSearchSnapshot(ctx *vtui.TaskContext, Pt *piecetable.PieceTable) ([]byt
 
 	res := make([]byte, 0, size)
 	lastProgress := time.Now()
+	readCtx := context.Background()
+	if ctx != nil {
+		readCtx = ctx
+	}
 
 	for len(res) < size {
 		if ctx != nil && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 
+		if read != nil {
+			want := min(size-len(res), indexReadChunk)
+			if n, ok := read(readCtx, res[len(res):len(res)+want], len(res), want); ok {
+				res = res[:len(res)+n]
+				lastProgress = time.Now()
+				continue
+			}
+		}
 		take := min(size-len(res), searchSnapshotChunk)
 		// GetRange reports a partly loaded range as one failure and keeps no
 		// partial result, so a retry re-reads this step from its start.
@@ -6679,7 +7328,7 @@ func (ev *EditorView) searchBuffer(ctx *vtui.TaskContext, session int) ([]byte, 
 	}
 	ev.searchSnapMu.Unlock()
 
-	data, err := readSearchSnapshot(ctx, ev.Pt)
+	data, err := readSearchSnapshot(ctx, ev.Pt, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -6796,9 +7445,15 @@ func (ev *EditorView) Search(pattern string, caseSensitive, reverse, regexp, who
 		startOff := ev.searchSeedOffset(reverse, false)
 		session := ev.editSession
 		delegate, canDelegate := ev.searchDelegation(regexp, wholeWord)
+		// A literal pattern on a buffer that cannot be scanned in place is
+		// searched a window at a time rather than copied whole first; regex
+		// patterns have no bounded length, so those still need the copy.
+		Pt := ev.Pt
+		windowed := !regexp && !wholeWord && !scansInPlace(Pt)
+		readFromFile := ev.chunkReader()
 
 		RunSearchWithProgress(searchPattern, func(ctx *vtui.TaskContext, dlg *vtui.Window) {
-			defer ev.guardMapping("searching")()
+			defer ev.guardMappingFor("searching", ctx)()
 
 			// A file system that can search its own copy answers without the
 			// file having to travel. Anything it cannot answer for certain
@@ -6821,7 +7476,17 @@ func (ev *EditorView) Search(pattern string, caseSensitive, reverse, regexp, who
 				}
 			}
 
-			bytes, errBytes := ev.searchBuffer(ctx, session)
+			var foundOffset, matchLen int
+			var err, errBytes error
+			if windowed {
+				foundOffset, matchLen, errBytes = ev.findLiteralWindowed(ctx, readFromFile, Pt,
+					pattern, caseSensitive, reverse, next, startOff)
+			} else {
+				var bytes []byte
+				if bytes, errBytes = ev.searchBuffer(ctx, session); errBytes == nil {
+					foundOffset, matchLen, err = textsearch.FindMatch(bytes, pattern, caseSensitive, reverse, regexp, wholeWord, next, startOff)
+				}
+			}
 			if errBytes != nil {
 				if ctx.Err() != nil {
 					return // canceled; the dialog is already closing
@@ -6832,8 +7497,6 @@ func (ev *EditorView) Search(pattern string, caseSensitive, reverse, regexp, who
 				})
 				return
 			}
-
-			foundOffset, matchLen, err := textsearch.FindMatch(bytes, pattern, caseSensitive, reverse, regexp, wholeWord, next, startOff)
 			if err != nil {
 				ctx.RunOnUI(func() {
 					dlg.Close()
@@ -6871,8 +7534,7 @@ func (ev *EditorView) Search(pattern string, caseSensitive, reverse, regexp, who
 // selectFoundPattern selects a match found by Search or FindAll: the match
 // becomes the active selection and the cursor lands at its end.
 func (ev *EditorView) selectFoundPattern(off, length int) {
-	ev.SelActive = true
-	ev.SelAnchorOffset = off
+	ev.StartSelection(off)
 
 	end := off + length
 	// A search reads the whole buffer, so it can find a match in text the
@@ -7065,4 +7727,22 @@ func (ev *EditorView) IsSaving() bool {
 // what follows as a separate edit".
 func (ev *EditorView) Checkpoint() {
 	ev.saveUndo(opOther)
+}
+
+// controlPicture maps a lone C0 control character (tab excluded: it has its own
+// rendering) or DEL to its Unicode Control Pictures glyph, which is one cell
+// wide like the placeholder the screen buffer would otherwise show.
+func controlPicture(cluster string) (string, bool) {
+	if len(cluster) != 1 {
+		return "", false
+	}
+	switch r := rune(cluster[0]); {
+	case r == '\t' || r == '\n' || r == '\r':
+		return "", false
+	case r < 0x20:
+		return string(rune(0x2400) + r), true
+	case r == 0x7f:
+		return "\u2421", true
+	}
+	return "", false
 }

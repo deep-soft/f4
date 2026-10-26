@@ -62,6 +62,7 @@ func TestAllDialogs_LayoutValidation(t *testing.T) {
 	// Actions that are destructive, async, or mutate global state without a dialog.
 	skipActions := map[string]bool{
 		"app.quit":                         true,
+		"debug.crash":                      true, // panics on purpose (Ctrl+Alt+C)
 		"panel.systemexplorer":             true,
 		"app.togglewindowsize":             true,
 		"settings.checkupdates":            true, // network check, no dialog of its own
@@ -94,7 +95,6 @@ func TestAllDialogs_LayoutValidation(t *testing.T) {
 		"panel.historyforward":             true,
 		"file.view":                        true, // async launch
 		"file.edit":                        true, // async launch
-		"file.new":                         true, // async launch
 		"file.attributes":                  true, // async launch
 		"file.findduplicates":              true, // async launch
 		"term.viewlog":                     true, // async launch
@@ -130,7 +130,6 @@ func TestAllDialogs_LayoutValidation(t *testing.T) {
 		"panel.restoreselection":           true, // no dialog
 		"app.screengrab":                   true, // full screen raw frame
 		"app.plugring":                     true, // async fetch
-		"app.sqlite":                       true, // f4#1178 part 4: no plugin loaded opens PlugRing, same async fetch as app.plugring
 		"panel.leftdrivemenu":              true, // relies on active pty/panels
 		"panel.rightdrivemenu":             true, // relies on active pty/panels
 		"panel.enterdirectory":             true, // no dialog
@@ -192,6 +191,11 @@ func TestAllDialogs_LayoutValidation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			rules := vtui.DefaultLayoutRules
 			rules.MaxWidth = 120 // Allow configurator/large dialogs to exceed default 78 columns
+			if name == "Panel.SelectGroup" || name == "Panel.DeselectGroup" || name == "File.New" {
+				// Compact input dialogs deliberately place the prompt and buttons
+				// immediately inside the frame, with no blank rows above/below.
+				rules.FrameClearanceY = 0
+			}
 			baseStrings := vtui.SnapshotStrings()
 			defer vtui.ReplaceStrings(baseStrings)
 
@@ -375,6 +379,10 @@ func (rig *dialogLayoutRig) reset(t *testing.T) {
 	if !foundPanels || rig.panels.IsDone() {
 		t.Fatal("layout validation action mutated the shared panels frame")
 	}
+	// What an action types into the command line would stay there for every
+	// later one, so what Del or Tab opened depended on where that text
+	// happened to end: a path offers completions, a stray letter none.
+	rig.panels.CmdLine.Clear()
 }
 
 func (rig *dialogLayoutRig) detach(t *testing.T) {

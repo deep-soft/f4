@@ -1,17 +1,11 @@
 package plughost
 
 import (
+	"fmt"
 	"path/filepath"
 	"sync"
 
 	"github.com/unxed/f4/internal/config"
-	"github.com/unxed/f4/plugins/chroma"
-	"github.com/unxed/f4/plugins/dummy_internal"
-	"github.com/unxed/f4/plugins/envman"
-	"github.com/unxed/f4/plugins/id3editor"
-	"github.com/unxed/f4/plugins/mediainfo"
-	"github.com/unxed/f4/plugins/proclist"
-	"github.com/unxed/f4/plugins/visren"
 	"github.com/unxed/f4/vfs"
 	"github.com/unxed/vtui"
 )
@@ -114,6 +108,10 @@ func (pm *PluginManager) loadPlugRing() {
 	installed := GetInstalledPlugRingItems()
 	plugringDir := filepath.Join(config.GetF4ConfigDir(), "plugring")
 	for id, item := range installed {
+		if BuiltinPlugRingItem(id) {
+			vtui.DebugLog("PLUGRING: using built-in %s instead of its installed external copy", id)
+			continue
+		}
 		if item.Entrypoint != "" {
 			// We build a pseudo-path that NewRPCPlugin will handle specifically later if needed,
 			// but since NewRPCPlugin uses exec.Command directly, we pass the command.
@@ -129,9 +127,12 @@ func (pm *PluginManager) loadPlugRing() {
 		}
 	}
 }
-func (pm *PluginManager) LoadSinglePlugRingItem(item PlugRingItem) {
+func (pm *PluginManager) LoadSinglePlugRingItem(item PlugRingItem) error {
+	if BuiltinPlugRingItem(item.ID) {
+		return fmt.Errorf("plugin %q is already built into this version of f4", item.ID)
+	}
 	if item.Entrypoint == "" {
-		return
+		return fmt.Errorf("plugin %q has no entrypoint", item.ID)
 	}
 	plugringDir := filepath.Join(config.GetF4ConfigDir(), "plugring")
 	pluginDir := filepath.Join(plugringDir, item.ID)
@@ -140,51 +141,30 @@ func (pm *PluginManager) LoadSinglePlugRingItem(item PlugRingItem) {
 	if err := p.Init(pm.api); err == nil {
 		if pm.keepPlugin(p) {
 			vtui.DebugLog("Hot-loaded PlugRing RPC plugin: %s", p.GetName())
+			return nil
 		}
+		return fmt.Errorf("plugin manager closed while loading %q", item.ID)
 	} else {
 		vtui.DebugLog("Failed to hot-load PlugRing RPC plugin %s: %v", item.ID, err)
+		return fmt.Errorf("loading plugin %q: %w", item.ID, err)
 	}
 }
 
 func (pm *PluginManager) loadInternal() {
-	plugins := []Plugin{
-		&chroma.Plugin{},
-		&dummy_internal.InternalDummyPlugin{},
-		&visren.Plugin{},
-		&id3editor.ID3EditorPlugin{},
-		envman.NewPlugin(config.GetF4ConfigDir()),
-		mediainfo.NewPlugin(config.GetF4ConfigDir()),
-		proclist.NewPlugin(),
-	}
-	// cloudfox (cloud services), android (ADB device browsing), iOS (Apple
-	// mobile devices over usbmuxd) and sqlite (SQLite database browsing)
-	// stay excluded from both builds entirely, in either build. All four
-	// moved out to their own module and their own subprocess RPC plugin
-	// binary (plugins/cloudfox/cmd/cloudfox-plugin,
-	// plugins/android/cmd/android-plugin, plugins/ios/cmd/ios-plugin,
-	// plugins/sqlite/cmd/sqlite-plugin), per the owner's decision to give
-	// every plugin that is not part of f4's baseline feature set the same
-	// "download on demand" treatment
-	// (f4#1178, https://github.com/unxed/f4/issues/1178#issuecomment-5851392645)
-	// -- for android that is an architectural unification, not a binary-size
-	// win the way cloudfox's ~30 MB of cloud SDKs or iOS's go-ios/gvisor/
-	// quic-go userspace networking stack was; see
-	// plugins/android/rpc_plugin.go's package comment. sqlite is architectural
-	// too, and only a partial size win: extracting plugins/sqlite sheds its
-	// own code (the panel command, the mounted-database VFS, the interactive
-	// client), but internal/sheet/store.go -- the native ".f4s.sqlite"
-	// spreadsheet format, an unrelated feature -- imports the very same
-	// github.com/ncruces/go-sqlite3 driver directly and unconditionally, in
-	// both builds, so that dependency itself stays linked into f4 regardless
-	// of this extraction; see plugins/sqlite/rpc_plugin.go's package comment.
-	// Archive support comes
-	// back as plugins/multiarc, a CLI-archiver wrapper, in place of the
-	// native-library one (f4#1178, part 2), and netfox comes back cut down
-	// to FISH+ over a subprocess ssh dialer, in place of the full build's
-	// FTP/SFTP/FISH+ trio (part 3) -- no ftp/sftp/scp VFS provider. See
-	// plugins_lite.go/plugins_full.go, the single point of truth for which
-	// build tag gets which set, for the full accounting.
+	plugins := internalPlugins()
+	// Full builds link the complete VFS plugin set. Lite builds keep the
+	// smaller CLI-backed providers and install Android, iOS and CloudFox
+	// on demand. The build-tag files own that distinction.
 	plugins = append(plugins, optionalVFSPlugins()...)
+
+	// observerplugin registers after archive/multiarc (f4#1563's own design
+	// requires this: "Регистрировать провайдер нужно после archive, чтобы
+	// zip, 7z, rar и SFX оставались за ним"), in both build tags -- unlike
+	// everything optionalVFSPlugins covers, an Observer module is a wazero
+	// wasm reactor, the same dependency transport_wazero.go already keeps in
+	// both builds for the generic wasm plugin transport, so there is no
+	// lite/full split to make here at all.
+	plugins = append(plugins, optionalObserverPlugins()...)
 
 	for _, p := range plugins {
 		if err := p.Init(pm.api); err == nil {

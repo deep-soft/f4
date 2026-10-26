@@ -242,6 +242,55 @@ func TestRunCLIFailsOnDownload(t *testing.T) {
 	}
 }
 
+func TestRunCLICancelsDownload(t *testing.T) {
+	oldAPI, oldOS, oldArch, oldProxy, oldExecutable, oldInterruptContext := APIURL, CurrentOS, CurrentArch, netproxy.Global(), Executable, interruptContext
+	t.Cleanup(func() {
+		APIURL, CurrentOS, CurrentArch, Executable = oldAPI, oldOS, oldArch, oldExecutable
+		netproxy.SetGlobal(oldProxy)
+		interruptContext = oldInterruptContext
+	})
+	CurrentOS, CurrentArch = "linux", "amd64"
+	netproxy.SetGlobal(netproxy.Settings{Mode: netproxy.ModeDirect})
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "f4")
+	if err := os.WriteFile(exe, []byte("binary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	Executable = func() (string, error) { return exe, nil }
+
+	started := make(chan struct{})
+	archiveURL := ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/archive" {
+			_ = json.NewEncoder(w).Encode(Release{
+				TagName: "v2.0.0",
+				Assets:  []Asset{{Name: "f4-linux-amd64.tar.gz", BrowserDownloadURL: archiveURL}},
+			})
+			return
+		}
+		close(started)
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	archiveURL = server.URL + "/archive"
+	APIURL = server.URL
+
+	ctx, cancel := context.WithCancel(context.Background())
+	interruptContext = func() (context.Context, context.CancelFunc) { return ctx, cancel }
+	done := make(chan int, 1)
+	go func() {
+		done <- RunCLI("stable", Settings{Channel: ChannelStable}, Build{Version: "v1.0.0", IsRelease: true}, func(Settings) {})
+	}()
+	<-started
+	cancel()
+	if got := <-done; got != exitInterrupted {
+		t.Fatalf("RunCLI(canceled download) = %d, want %d", got, exitInterrupted)
+	}
+	if got, _ := os.ReadFile(exe); string(got) != "binary" {
+		t.Errorf("binary after canceled download = %q, want unchanged", got)
+	}
+}
+
 func TestRunCLIFailsOnInstall(t *testing.T) {
 	oldAPI, oldOS, oldArch, oldProxy, oldExecutable := APIURL, CurrentOS, CurrentArch, netproxy.Global(), Executable
 	t.Cleanup(func() {
@@ -274,4 +323,105 @@ func TestRunCLIFailsOnInstall(t *testing.T) {
 	if got := RunCLI("stable", Settings{Channel: ChannelStable}, Build{Version: "v1.0.0", IsRelease: true}, func(Settings) {}); got != 1 {
 		t.Fatalf("RunCLI(install failure) = %d, want 1", got)
 	}
+}
+
+// #1656, end to end: v0.3.0-beta on the nightly channel. The release lists
+// android-plugin-linux-amd64.tar.gz first; the update must install f4's own
+// archive and record f4's asset as the installed nightly.
+func TestRunCLIInstallsF4RatherThanAPluginArchive(t *testing.T) {
+	oldAPI, oldOS, oldArch, oldProxy := APIURL, CurrentOS, CurrentArch, netproxy.Global()
+	t.Cleanup(func() {
+		APIURL, CurrentOS, CurrentArch = oldAPI, oldOS, oldArch
+		netproxy.SetGlobal(oldProxy)
+	})
+	CurrentOS, CurrentArch = "linux", "amd64"
+	netproxy.SetGlobal(netproxy.Settings{Mode: netproxy.ModeDirect})
+	exe := installFixture(t)
+
+	pluginArchive := targz(t, map[string]string{"android-plugin": "a plugin"})
+	f4Archive := targz(t, map[string]string{"f4": "nightly f4"})
+	baseURL := ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/android-plugin-linux-amd64.tar.gz":
+			_, _ = w.Write(pluginArchive)
+		case "/f4-linux-amd64.tar.gz":
+			_, _ = w.Write(f4Archive)
+		default:
+			_ = json.NewEncoder(w).Encode(Release{
+				TagName: "nightly",
+				Body:    "Automated pre-release build of the latest main branch. Commit: 1c2e8c8. Built on: 2026-09-29 00:11:43",
+				Assets: []Asset{
+					{Name: "android-plugin-linux-amd64.tar.gz", BrowserDownloadURL: baseURL + "/android-plugin-linux-amd64.tar.gz", UpdatedAt: "2026-09-29T00:23:07Z"},
+					{Name: "f4-linux-amd64.tar.gz", BrowserDownloadURL: baseURL + "/f4-linux-amd64.tar.gz", UpdatedAt: "2026-09-29T00:23:13Z"},
+				},
+			})
+		}
+	}))
+	defer server.Close()
+	baseURL = server.URL
+	APIURL = server.URL
+
+	var saved Settings
+	build := Build{Version: "v0.3.0-beta", IsRelease: true, TimeText: "2026-09-26T22:41:49Z"}
+	if got := RunCLI("", Settings{Channel: ChannelNightly, LastVersion: "v0.3.0-beta"}, build, func(s Settings) { saved = s }); got != 0 {
+		t.Fatalf("RunCLI() = %d, want 0", got)
+	}
+	if got, _ := os.ReadFile(exe); string(got) != "nightly f4" {
+		t.Errorf("binary = %q, want the nightly's", got)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(exe), "android-plugin")); err == nil {
+		t.Error("the plugin's archive was unpacked next to f4")
+	}
+	if saved.LastVersion != "2026-09-29T00:23:13Z" {
+		t.Errorf("LastVersion = %q, want f4's asset time", saved.LastVersion)
+	}
+}
+
+// An archive that does not replace f4 must not be recorded as installed:
+// LastVersion is what later checks trust, and it kept #1656's old binary
+// "already up to date" for good.
+func TestRunCLIDoesNotRecordAnArchiveThatLeftF4(t *testing.T) {
+	exe := cliUpdateFixture(t, targz(t, map[string]string{"README": "no binary here"}))
+
+	saves := 0
+	if got := RunCLI("", Settings{Channel: ChannelNightly}, Build{}, func(Settings) { saves++ }); got != 1 {
+		t.Fatalf("RunCLI() = %d, want 1", got)
+	}
+	if saves != 0 {
+		t.Errorf("settings saved %d times, want none", saves)
+	}
+	if got, _ := os.ReadFile(exe); string(got) != "old f4" {
+		t.Errorf("binary = %q, want it untouched", got)
+	}
+}
+
+// cliUpdateFixture serves a nightly whose only archive is archive, and
+// installs an "old f4" for RunCLI to update.
+func cliUpdateFixture(t *testing.T, archive []byte) string {
+	t.Helper()
+	oldAPI, oldOS, oldArch, oldProxy := APIURL, CurrentOS, CurrentArch, netproxy.Global()
+	t.Cleanup(func() {
+		APIURL, CurrentOS, CurrentArch = oldAPI, oldOS, oldArch
+		netproxy.SetGlobal(oldProxy)
+	})
+	CurrentOS, CurrentArch = "linux", "amd64"
+	netproxy.SetGlobal(netproxy.Settings{Mode: netproxy.ModeDirect})
+	exe := installFixture(t)
+
+	archiveURL := ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/archive" {
+			_, _ = w.Write(archive)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(Release{
+			TagName: "nightly",
+			Assets:  []Asset{{Name: "f4-linux-amd64.tar.gz", BrowserDownloadURL: archiveURL, UpdatedAt: "2026-09-29T00:23:13Z"}},
+		})
+	}))
+	t.Cleanup(server.Close)
+	archiveURL = server.URL + "/archive"
+	APIURL = server.URL
+	return exe
 }

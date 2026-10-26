@@ -2845,13 +2845,14 @@ func TestFileSystemPanel_FastFind_Rendering(t *testing.T) {
 		t.Error("FastFind search string 'test' not found in ScreenBuf")
 	}
 
-	inputX, inputY := fp.X1+11, fp.Y2-1
+	// The query starts in the first cell of the edit field, right after the border (f4#1131).
+	inputX, inputY := fp.X1+10, fp.Y2-1
 	matchingAttr := scr.GetCell(inputX, inputY).Attributes
 	if got, want := vtui.GetRGBFore(matchingAttr), vtui.GetRGBFore(vtui.Palette[vtui.ColMenuHighlight]); got != want {
 		t.Fatalf("matching query foreground = %#06x, want %#06x", got, want)
 	}
-	if got, want := vtui.GetRGBBack(matchingAttr), vtui.GetRGBBack(vtui.Palette[vtui.ColDialogText]); got != want {
-		t.Fatalf("matching query background = %#06x, want dialog background %#06x", got, want)
+	if got, want := vtui.GetRGBBack(matchingAttr), vtui.GetRGBBack(vtui.Palette[vtui.ColDialogEdit]); got != want {
+		t.Fatalf("matching query background = %#06x, want dialog edit background %#06x", got, want)
 	}
 
 	fp.FastFindStr = "*test"
@@ -2869,7 +2870,7 @@ func TestFileSystemPanel_FastFind_Rendering(t *testing.T) {
 	if got, want := vtui.GetRGBFore(missingAttr), vtui.GetRGBFore(vtui.Palette[theme.ColPanelFastFindNoMatch]); got != want {
 		t.Fatalf("missing query foreground = %#06x, want %#06x", got, want)
 	}
-	if got, want := vtui.GetRGBBack(missingAttr), vtui.GetRGBBack(vtui.Palette[vtui.ColDialogText]); got != want {
+	if got, want := vtui.GetRGBBack(missingAttr), vtui.GetRGBBack(vtui.Palette[vtui.ColDialogEdit]); got != want {
 		t.Fatalf("missing query background = %#06x, want dialog background %#06x", got, want)
 	}
 }
@@ -2976,6 +2977,48 @@ func TestFileSystemPanel_FastFindStartsAtCurrentItem(t *testing.T) {
 	fp.doFastFind(0)
 	if got := fp.GetSelectedName(); got != "match-before.txt" {
 		t.Fatalf("wrapped search selected %q, want match-before.txt", got)
+	}
+}
+
+// Typing "proj" must leave a typo-tolerant hit on "Program Files" for the
+// exact hit on "projects", even when the cursor already sits on the former.
+func TestFileSystemPanel_FastFindPrefersExactOverTypo(t *testing.T) {
+	vtui.FrameManager.Init(vtui.NewSilentScreenBuf())
+	fp := NewFileSystemPanel(0, 0, 80, 24, vfs.NewOSVFS(t.TempDir()))
+	waitForLoad(t, fp)
+	fp.Entries = []*FileEntry{
+		{VFSItem: vfs.VFSItem{Name: "Program Files"}},
+		{VFSItem: vfs.VFSItem{Name: "projects"}},
+	}
+	fp.Refresh()
+	fp.FastFindMode = true
+	fp.SetCursorIndex(0)
+	for _, query := range []string{"p", "pr", "pro"} {
+		fp.FastFindStr = query
+		fp.doFastFind(0)
+		if got := fp.GetSelectedName(); got != "Program Files" {
+			t.Fatalf("%q selected %q, want Program Files", query, got)
+		}
+	}
+	fp.FastFindStr = "proj"
+	fp.doFastFind(0)
+	if got := fp.GetSelectedName(); got != "projects" {
+		t.Fatalf("proj selected %q, want projects", got)
+	}
+}
+
+// A lone "*" matches every name with an empty span; a closed search matches
+// nothing.
+func TestFileSystemPanel_FastFindScoredMatchEdgeCases(t *testing.T) {
+	fp := &FileSystemPanel{}
+	if _, _, _, ok := fp.fastFindScoredMatch("projects"); ok {
+		t.Fatal("closed quick search matched")
+	}
+	fp.FastFindMode = true
+	fp.FastFindStr = "*"
+	start, matched, score, ok := fp.fastFindScoredMatch("projects")
+	if !ok || start != 0 || matched != 0 || score != 0 {
+		t.Fatalf(`"*" = (%d, %d, %d, %v), want (0, 0, 0, true)`, start, matched, score, ok)
 	}
 }
 
@@ -3226,6 +3269,58 @@ func TestFileSystemPanel_MaskSelection(t *testing.T) {
 	}
 }
 
+func TestFileSystemPanel_InvertFileSelectionLeavesFoldersAlone(t *testing.T) {
+	fp := &FileSystemPanel{
+		Table: vtui.NewTable(0, 0, 10, 10, nil),
+		Entries: []*FileEntry{
+			{VFSItem: vfs.VFSItem{Name: "..", IsDir: true}},
+			{VFSItem: vfs.VFSItem{Name: "folder", IsDir: true}},
+			{VFSItem: vfs.VFSItem{Name: "selected.txt"}, Selected: true},
+			{VFSItem: vfs.VFSItem{Name: "plain.txt"}},
+		},
+	}
+
+	fp.InvertFileSelection()
+
+	selectedByName := make(map[string]bool, len(fp.Entries))
+	for _, entry := range fp.Entries {
+		selectedByName[entry.Name] = entry.Selected
+	}
+	if selectedByName[".."] || selectedByName["folder"] {
+		t.Fatal("inverting file selection must leave parent and folder selection unchanged")
+	}
+	if selectedByName["selected.txt"] || !selectedByName["plain.txt"] {
+		t.Fatal("inverting file selection must toggle files")
+	}
+}
+
+func TestFileSystemPanel_SetAllFilesSelectedLeavesFoldersAlone(t *testing.T) {
+	for _, selected := range []bool{true, false} {
+		fp := &FileSystemPanel{
+			Table: vtui.NewTable(0, 0, 10, 10, nil),
+			Entries: []*FileEntry{
+				{VFSItem: vfs.VFSItem{Name: "..", IsDir: true}},
+				{VFSItem: vfs.VFSItem{Name: "folder", IsDir: true}, Selected: true},
+				{VFSItem: vfs.VFSItem{Name: "selected.txt"}, Selected: !selected},
+				{VFSItem: vfs.VFSItem{Name: "plain.txt"}},
+			},
+		}
+
+		fp.SetAllFilesSelected(selected)
+
+		selectedByName := make(map[string]bool, len(fp.Entries))
+		for _, entry := range fp.Entries {
+			selectedByName[entry.Name] = entry.Selected
+		}
+		if !selectedByName["folder"] {
+			t.Fatalf("selected=%t changed folder selection", selected)
+		}
+		if selectedByName["selected.txt"] != selected || selectedByName["plain.txt"] != selected {
+			t.Fatalf("selected=%t did not apply to all files", selected)
+		}
+	}
+}
+
 func TestFileSystemPanel_TempPanelMaskSelectionUsesBasename(t *testing.T) {
 	fp := &FileSystemPanel{
 		Vfs:   new(TempPanelVFS),
@@ -3407,6 +3502,10 @@ func TestFileSystemPanel_Sorting(t *testing.T) {
 	if !fp.SortReverse {
 		t.Error("SetSortMode(Name) second call should toggle reverse to true")
 	}
+	// SetSortMode rereads the directory: let those reads finish while the
+	// directory still exists, or their error window lands on top of the
+	// frames of a later test.
+	waitForLoad(t, fp)
 }
 
 // TestFileSystemPanel_SortNumeric covers f4#1471: with SortNumeric on, name
@@ -3437,9 +3536,18 @@ func TestFileSystemPanel_SortNumeric(t *testing.T) {
 		t.Fatalf("plain name sort = %v already numeric; test no longer reproduces the bug", gotPlain)
 	}
 
+	fp.Entries = append(fp.Entries,
+		&FileEntry{VFSItem: vfs.VFSItem{Name: "1"}},
+		&FileEntry{VFSItem: vfs.VFSItem{Name: "!Backup"}},
+		&FileEntry{VFSItem: vfs.VFSItem{Name: "_1"}},
+	)
 	fp.SortNumeric = true
 	fp.SortEntries()
-	gotNumeric := []string{fp.Entries[1].Name, fp.Entries[2].Name, fp.Entries[3].Name}
+	gotNumeric := make([]string, len(fp.Entries)-1)
+	for i, entry := range fp.Entries[1:] {
+		gotNumeric[i] = entry.Name
+	}
+	wantNumeric = []string{"_1", "!Backup", "1", "1.Track_1", "2.Track_2", "10.Track_10"}
 	if !reflect.DeepEqual(gotNumeric, wantNumeric) {
 		t.Fatalf("numeric name sort = %v, want %v", gotNumeric, wantNumeric)
 	}
@@ -3458,6 +3566,60 @@ func TestFileSystemPanel_SortNumeric(t *testing.T) {
 	if !fp.SortNumeric {
 		t.Error("ToggleSortNumeric did not turn numeric sort on")
 	}
+}
+
+// Shift+F12 (f4 selected-first): marked entries sort ahead of unmarked ones,
+// but ".." keeps its leading position the way it does under every other sort.
+func TestFileSystemPanel_SortSelectedFirst(t *testing.T) {
+	vtui.FrameManager.Init(vtui.NewSilentScreenBuf())
+	v := vfs.NewOSVFS(t.TempDir())
+	fp := NewFileSystemPanel(0, 0, 80, 24, v)
+	waitForLoad(t, fp)
+
+	fp.Entries = []*FileEntry{
+		{VFSItem: vfs.VFSItem{Name: ".."}},
+		{VFSItem: vfs.VFSItem{Name: "a.txt"}, Selected: true},
+		{VFSItem: vfs.VFSItem{Name: "b.txt"}, Selected: false},
+		{VFSItem: vfs.VFSItem{Name: "c.txt"}, Selected: true},
+	}
+
+	fp.SortMode = SortName
+	fp.SortReverse = false
+	fp.SortSelectedFirst = false
+	fp.SortEntries()
+	gotPlain := []string{fp.Entries[1].Name, fp.Entries[2].Name, fp.Entries[3].Name}
+	if want := []string{"a.txt", "b.txt", "c.txt"}; !reflect.DeepEqual(gotPlain, want) {
+		t.Fatalf("plain name sort = %v, want %v", gotPlain, want)
+	}
+
+	fp.SortSelectedFirst = true
+	fp.SortEntries()
+	gotSelectedFirst := []string{fp.Entries[0].Name, fp.Entries[1].Name, fp.Entries[2].Name, fp.Entries[3].Name}
+	wantSelectedFirst := []string{"..", "a.txt", "c.txt", "b.txt"}
+	if !reflect.DeepEqual(gotSelectedFirst, wantSelectedFirst) {
+		t.Fatalf("selected-first sort = %v, want %v", gotSelectedFirst, wantSelectedFirst)
+	}
+
+	// SetSortSelectedFirst/ToggleSortSelectedFirst flip the flag the same way
+	// the SortNumeric setters do, and are a no-op on a nil panel.
+	var nilPanel *FileSystemPanel
+	nilPanel.SetSortSelectedFirst(true)
+	nilPanel.ToggleSortSelectedFirst()
+
+	fp.SetSortSelectedFirst(false)
+	if fp.SortSelectedFirst {
+		t.Error("SetSortSelectedFirst(false) left SortSelectedFirst set")
+	}
+	fp.ToggleSortSelectedFirst()
+	if !fp.SortSelectedFirst {
+		t.Error("ToggleSortSelectedFirst did not turn selected-first on")
+	}
+	// Both setters read the directory again. A read still running when the
+	// test returns finds its TempDir gone and posts "Failed to read
+	// directory" to the shared task queue, where the next test that runs
+	// tasks shows it (main cfd559df0: the window covered the menu of
+	// TestDriveMenuWatchRebuildsTheOpenMenu).
+	waitForLoad(t, fp)
 }
 
 func TestFileSystemPanel_SetSortModeUsesModeDefaultDirection(t *testing.T) {
@@ -3617,7 +3779,8 @@ func TestFileSystemPanel_HeaderSortMappingAllViewModes(t *testing.T) {
 			fp.Resize(80, 12)
 			x := fp.Table.X1
 			for column, want := range tc.want {
-				mode, ok := fp.headerSortModeAt(x, fp.Table.Y1)
+				labelStart, _ := fp.headerLabelSpan(column)
+				mode, ok := fp.headerSortModeAt(x+labelStart, fp.Table.Y1)
 				if !ok || mode != want {
 					t.Fatalf("column %d maps to %v,%v; want %v,true", column, mode, ok, want)
 				}
@@ -3671,7 +3834,7 @@ drain:
 	fp.EnqueueDirectoryLoad(func() {})
 	done := make(chan struct{})
 	go func() {
-		fp.LoadWorkerWG.Wait()
+		fp.WaitForIdle()
 		close(done)
 	}()
 	waitForPanelSignal(t, done, "directory worker to stop")

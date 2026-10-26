@@ -12,6 +12,7 @@ import (
 	"github.com/unxed/f4/internal/config"
 	"github.com/unxed/f4/internal/keymap"
 	"github.com/unxed/f4/internal/macro"
+	"github.com/unxed/f4/internal/panel"
 	"github.com/unxed/vtinput"
 	"github.com/unxed/vtui"
 )
@@ -197,7 +198,7 @@ func TestMacroRecordingAndPlayback(t *testing.T) {
 	}
 
 	assignFrame := macro.NewMacroAssignFrame(mgr)
-	assignFrame.ProcessKey(ctrlF1)
+	macroAssign(assignFrame, ctrlF1)
 
 	f1Key := keymap.EventToFarString(&vtinput.InputEvent{VirtualKeyCode: vtinput.VK_F1, ControlKeyState: vtinput.LeftCtrlPressed})
 	if _, ok := mgr.Macros["Common"][f1Key]; !ok {
@@ -208,6 +209,54 @@ func TestMacroRecordingAndPlayback(t *testing.T) {
 	mgr2 := macro.NewMacroManager(tmpFile)
 	if _, ok := mgr2.Macros["Common"][f1Key]; !ok {
 		t.Fatal("Macro was not correctly loaded from INI file")
+	}
+}
+
+func TestMacroFilterLetsCommandLineDeleteBeforeRemappedHotkey(t *testing.T) {
+	t.Cleanup(paneltest.SwapFrameManager(t))
+	vtui.FrameManager.Init(vtui.NewSilentScreenBuf())
+
+	oldConfig := config.App
+	oldHotkeys, oldMacros, oldRemap := keymap.GlobalHotkeysMgr, macro.MacroMgr, keymap.GlobalKeyRemap
+	t.Cleanup(func() {
+		config.App = oldConfig
+		keymap.GlobalHotkeysMgr, macro.MacroMgr, keymap.GlobalKeyRemap = oldHotkeys, oldMacros, oldRemap
+	})
+	config.App.NavigationMode = config.NavigationClassic
+	keymap.GlobalHotkeysMgr = keymap.NewHotkeyManager("")
+	keymap.GlobalHotkeysMgr.Bind("Shell", "Del", "Panel.Toggle")
+	keymap.GlobalHotkeysMgr.Bind("Shell", "BS", "Panel.Toggle")
+	keymap.GlobalKeyRemap = nil
+	mgr := macro.NewMacroManager("")
+
+	pf := panel.NewPanelsFrame()
+	t.Cleanup(pf.Close)
+	pf.ResizeConsole(80, 25)
+	vtui.FrameManager.Push(pf)
+
+	for _, tc := range []struct {
+		name string
+		key  uint16
+		pos  uint16
+		want string
+	}{
+		{name: "Del", key: vtinput.VK_DELETE, pos: vtinput.VK_HOME, want: "bc"},
+		{name: "Backspace", key: vtinput.VK_BACK, pos: vtinput.VK_END, want: "ab"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pf.CmdLine.Edit.SetText("abc")
+			pf.CmdLine.ProcessKey(&vtinput.InputEvent{Type: vtinput.KeyEventType, KeyDown: true, VirtualKeyCode: tc.pos})
+			e := &vtinput.InputEvent{Type: vtinput.KeyEventType, KeyDown: true, VirtualKeyCode: tc.key}
+			if macroFilter(mgr, e) {
+				t.Fatalf("macro filter consumed %s before command-line editing", tc.name)
+			}
+			if !pf.ProcessKey(e) {
+				t.Fatalf("PanelsFrame did not consume %s", tc.name)
+			}
+			if got := pf.CmdLine.Edit.GetText(); got != tc.want {
+				t.Fatalf("command line after %s = %q, want %q", tc.name, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -729,7 +778,7 @@ func TestMacro_AssignRobustness(t *testing.T) {
 	// 3. Test Alt+X assignment
 	f.Done = false
 	mgr.Buffer = []*vtinput.InputEvent{{Char: 'y', KeyDown: true}}
-	f.ProcessKey(&vtinput.InputEvent{
+	macroAssign(f, &vtinput.InputEvent{
 		Type:            vtinput.KeyEventType,
 		KeyDown:         true,
 		VirtualKeyCode:  vtinput.VK_X,
@@ -816,7 +865,7 @@ func TestMacro_Clear(t *testing.T) {
 	mgr.Buffer = nil // Empty recording
 
 	assignFrame := macro.NewMacroAssignFrame(mgr)
-	assignFrame.ProcessKey(&vtinput.InputEvent{
+	macroAssign(assignFrame, &vtinput.InputEvent{
 		Type:           vtinput.KeyEventType,
 		KeyDown:        true,
 		VirtualKeyCode: vtinput.VK_F3,
@@ -925,7 +974,7 @@ func TestMacro_AssignFrame_Structure(t *testing.T) {
 	}
 
 	mgr.Buffer = []*vtinput.InputEvent{{Char: 't', KeyDown: true}}
-	handled := f.ProcessKey(tabEvent)
+	handled := macroAssign(f, tabEvent)
 
 	if !handled {
 		t.Error("macro.MacroAssignFrame should handle (capture) Tab key")
@@ -1098,7 +1147,7 @@ WaitLoop:
 
 	// Симулируем обработку нажатия диалогом
 	frame := macro.NewMacroAssignFrame(mgr)
-	frame.ProcessKey(clearEvent)
+	macroAssign(frame, clearEvent)
 
 	// После обработки флаг назначения должен сброситься, а макрос удалиться
 	if mgr.Assigning {
@@ -1148,7 +1197,7 @@ func TestMacro_ReassignAndCleanup(t *testing.T) {
 
 	mgr.Buffer = nil
 	assignFrame := macro.NewMacroAssignFrame(mgr)
-	assignFrame.ProcessKey(&vtinput.InputEvent{
+	macroAssign(assignFrame, &vtinput.InputEvent{
 		Type:           vtinput.KeyEventType,
 		KeyDown:        true,
 		VirtualKeyCode: vtinput.VK_F3,
@@ -1162,5 +1211,109 @@ func TestMacro_ReassignAndCleanup(t *testing.T) {
 	}
 	if _, err := os.Stat(scriptPath); !os.IsNotExist(err) {
 		t.Error("Lua script file should be deleted from disk")
+	}
+}
+
+// A recorded macro on Backspace (the user's "go up" for an empty command line)
+// must not run while the command line holds text: Backspace edits it (f4#1797).
+func TestMacroFilterLetsCommandLineDeleteBeforeRecordedMacro(t *testing.T) {
+	t.Cleanup(paneltest.SwapFrameManager(t))
+	vtui.FrameManager.Init(vtui.NewSilentScreenBuf())
+
+	oldConfig := config.App
+	oldHotkeys, oldMacros, oldRemap := keymap.GlobalHotkeysMgr, macro.MacroMgr, keymap.GlobalKeyRemap
+	t.Cleanup(func() {
+		config.App = oldConfig
+		keymap.GlobalHotkeysMgr, macro.MacroMgr, keymap.GlobalKeyRemap = oldHotkeys, oldMacros, oldRemap
+	})
+	config.App.NavigationMode = config.NavigationClassic
+	keymap.GlobalHotkeysMgr = keymap.NewHotkeyManager("")
+	keymap.GlobalKeyRemap = nil
+	mgr := macro.NewMacroManager("")
+	mgr.Macros["Shell"] = map[string][]*vtinput.InputEvent{
+		"BS": {{Type: vtinput.KeyEventType, KeyDown: true, VirtualKeyCode: vtinput.VK_PRIOR, ControlKeyState: vtinput.LeftCtrlPressed}},
+	}
+
+	pf := panel.NewPanelsFrame()
+	t.Cleanup(pf.Close)
+	pf.ResizeConsole(80, 25)
+	vtui.FrameManager.Push(pf)
+
+	backspace := func() *vtinput.InputEvent {
+		return &vtinput.InputEvent{Type: vtinput.KeyEventType, KeyDown: true, VirtualKeyCode: vtinput.VK_BACK}
+	}
+
+	pf.CmdLine.Edit.SetText("abc")
+	pf.CmdLine.ProcessKey(&vtinput.InputEvent{Type: vtinput.KeyEventType, KeyDown: true, VirtualKeyCode: vtinput.VK_END})
+	if macroFilter(mgr, backspace()) {
+		t.Fatal("the recorded Backspace macro ran over a command line that holds text")
+	}
+	if !pf.ProcessKey(backspace()) || pf.CmdLine.Edit.GetText() != "ab" {
+		t.Fatalf("command line after Backspace = %q, want %q", pf.CmdLine.Edit.GetText(), "ab")
+	}
+
+	pf.CmdLine.Clear()
+	if !macroFilter(mgr, backspace()) {
+		t.Fatal("the recorded Backspace macro did not run on an empty command line")
+	}
+}
+
+// f4#1870 (DkmS1953): with the workspace tab strip shown, the recording mark
+// was written on row 0, which vtui paints the strip over right after OnRender,
+// so it never showed. It now goes on the first row under the strip.
+func TestMacroRecordingIndicatorBelowWorkspaceStrip_Issue1870(t *testing.T) {
+	scr := initFrameworkActionTestScreen(t)
+	vtui.FrameManager.ConfigureWorkspaceTabs(vtui.WorkspaceTabsAlways, vtui.WorkspaceCtrlTabDirect)
+	inset := vtui.FrameManager.WorkspaceTopInset()
+	if inset == 0 {
+		t.Fatal("the tab strip reserves no row; the case of the report is not set up")
+	}
+	previous := macro.MacroMgr
+	t.Cleanup(func() { macro.MacroMgr = previous })
+	macro.MacroMgr = macro.NewMacroManager(filepath.Join(t.TempDir(), "macros.ini"))
+
+	drawMacroRecordingIndicator(scr)
+	if got := scr.GetCell(1, inset).Char; got == 'R' {
+		t.Fatal("the mark is drawn while nothing is being recorded")
+	}
+
+	macro.MacroMgr.Recording = true
+	drawMacroRecordingIndicator(scr)
+	if got := scr.GetCell(1, inset).Char; got != 'R' {
+		t.Fatalf("row %d under the tab strip has U+%04X, want the R mark", inset, got)
+	}
+}
+
+// macroAssign presses e in the assign dialog's key field and then Enter on
+// OK, the two steps the far2-style dialog takes (f4#1870). It reports what
+// the key field did with e.
+func macroAssign(f *macro.MacroAssignFrame, e *vtinput.InputEvent) bool {
+	handled := f.ProcessKey(e)
+	f.ProcessKey(&vtinput.InputEvent{Type: vtinput.KeyEventType, KeyDown: true, VirtualKeyCode: vtinput.VK_RETURN})
+	return handled
+}
+
+// The keys of a paste are text: a macro on a plain letter must not run for the
+// letters of a pasted text, and the lookup is not made for each of them
+// (unxed/f4#2194).
+func TestMacroFilterIgnoresTheKeysOfAPaste(t *testing.T) {
+	mgr := macro.NewMacroManager("unused.ini")
+	key := &vtinput.InputEvent{Type: vtinput.KeyEventType, KeyDown: true, VirtualKeyCode: vtinput.VK_F2}
+	keyStr := keymap.EventToFarString(key)
+	seq := []*vtinput.InputEvent{{Type: vtinput.KeyEventType, KeyDown: true, Char: 'x', VirtualKeyCode: vtinput.VK_X}}
+	mgr.Macros["Common"] = map[string][]*vtinput.InputEvent{keyStr: seq}
+	mgr.Macros[macroCurrentArea()] = map[string][]*vtinput.InputEvent{keyStr: seq}
+	t.Cleanup(func() { macroPasting = false })
+
+	if !macroFilter(mgr, key) {
+		t.Fatal("the macro does not run for a key outside a paste")
+	}
+	macroFilter(mgr, &vtinput.InputEvent{Type: vtinput.PasteEventType, PasteStart: true})
+	if macroFilter(mgr, key) {
+		t.Error("the macro ran for a key of a paste")
+	}
+	macroFilter(mgr, &vtinput.InputEvent{Type: vtinput.PasteEventType, PasteStart: false})
+	if !macroFilter(mgr, key) {
+		t.Error("the macro does not run after the paste ended")
 	}
 }

@@ -15,7 +15,7 @@ import (
 
 func TestShowEditor_UTF8BOMIsNotDisplayedOrLostOnSave(t *testing.T) {
 	for _, memoryMap := range []bool{false, true} {
-		t.Run(map[bool]string{false: "async", true: "mapped"}[memoryMap], func(t *testing.T) {
+		t.Run(map[bool]string{false: "async", true: "mapping requested"}[memoryMap], func(t *testing.T) {
 			vtui.FrameManager.Init(vtui.NewSilentScreenBuf())
 			testutil.DrainPendingTasks()
 
@@ -56,10 +56,10 @@ func TestShowEditor_UTF8BOMIsNotDisplayedOrLostOnSave(t *testing.T) {
 				t.Fatal("BOM-marked UTF-8 text opened in hex mode")
 			}
 			if memoryMap && ev.Mapped == nil {
-				t.Fatal("mapped editor fell back to async buffer")
+				t.Fatal("editor did not use the requested mapping")
 			}
 			if !memoryMap && ev.AsyncBuf == nil {
-				t.Fatal("async editor did not create a chunk buffer")
+				t.Fatal("editor did not create the expected async chunk buffer")
 			}
 
 			got, err := ev.Pt.GetRange(0, ev.Pt.Size())

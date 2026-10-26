@@ -11,7 +11,7 @@ static binary and runs either in a terminal or as a standalone graphical window.
 
 ## Tech Stack
 
-- **Programming language:** Go 1.26.6, `CGO_ENABLED=0`
+- **Programming language:** Go 1.26.10, `CGO_ENABLED=0`
 - **Framework:** none — custom TUI; UI and input come from the external `vtui` and
   `vtinput` libraries
 - **Database:** none for the application; `plugins/sqlite` browses user SQLite files
@@ -30,6 +30,7 @@ internal/        # everything the application is, in layers
   viewer/        #   layer 3: the viewer
   terminal/      #   layer 3: the terminal view, PTY sessions, ConPTY
   cmdline/       #   layer 3: the command line and apply-command
+  findfile/      #   layer 3: live file search and its results window
   dialog/        #   layer 3: dialogs, help, settings screens
   media/         #   layer 3: images, audio, video
   macro/         #   layer 3: the macro engine
@@ -62,6 +63,7 @@ internal/        # everything the application is, in layers
   ttyx/          #     tty extensions
   unpack/        #     archive extraction
   wincon/        #     Windows console
+  wincondrag/    #     #1604: drag files out of a Windows console (Burlak's tool window)
   winex11drag/   #     #566 steps 1-2: f4's X11 window, an X connection from Wine (unwired)
   hideconsole/   #     a vendored fork, console hiding on Windows
   testutil/      #   test scaffolding shared across packages; _test.go use only
@@ -75,10 +77,17 @@ plugring/        # community catalogue of installable plugins: data, not a
 plugins/         # one package per plugin: archive, cloudfox, netfox, mediainfo,
                  # envman, ios, android, sqlite, visren, id3editor, chroma
                  # dummy_internal / dummy_rpc / dummy_lua are transport fixtures
+                 # Android/iOS/CloudFox are built into full; their nested modules
+                 # also build standalone RPC plugins for lite's on-demand installs
 sdk/             # plugin API: f4plugin, f4rpc, lua, extui
-tools/           # developer tooling, incl. the ttytest terminal harness
-docs/            # 53 subsystem documents — read the relevant one before editing
-packaging/       # distribution packaging
+tools/           # developer tooling, incl. the ttytest terminal harness,
+                 # plugincheck RPC startup smoke, and releasecheck, the release
+                 # gate (docs/UPDATER.md)
+                 # plugincheck smoke-tests packaged plugins through Plugin.Init
+                 # cicheck tests rules the .github workflows must keep, such
+                 # as saving caches only from a push to main
+docs/            # 56 subsystem documents — read the relevant one before editing
+packaging/       # distribution packaging and the Nix Home Manager module
 artifacts/       # build artifacts
 .ai-factory/     # AI Factory context: config, description, rules, plans
 ```
@@ -93,7 +102,7 @@ artifacts/       # build artifacts
 | `internal/app/actions_table.go`, `internal/action/registry.go` | Action definitions and dispatch |
 | `embedded.go` | Assets embedded into the binary |
 | `go.mod` | Module `github.com/unxed/f4`, Go 1.26.6, dependency set |
-| `flake.nix`, `flake.lock` | Nix package, overlay and dev shell |
+| `flake.nix`, `flake.lock`, `packaging/nix/` | Nix package, overlay, dev shell and Home Manager module |
 | `f4.example.ini` | Reference configuration file |
 | `highlight.ini` | Syntax highlighting configuration |
 | `.golangci.yml`, `.golangci-strict.yml` | Lint configuration |
@@ -104,10 +113,12 @@ artifacts/       # build artifacts
 | Document | Path | Description |
 | --- | --- | --- |
 | README | `README.md` | Project overview, downloads, backends, philosophy |
-| Subsystem docs | `docs/*.md` | 53 documents: VFS, PLUGINS, MACROS, KEYMAP, TERMINAL, CONPTY, WINCON, UX_GUIDELINES and others |
+| Subsystem docs | `docs/*.md` | 56 documents: VFS, PLUGINS, MACROS, KEYMAP, TERMINAL, CONPTY, WINCON, UX_GUIDELINES and others |
+| Updater | `docs/UPDATER.md` | Release asset names as an interface with every installed f4, the release check, the rollback |
 | Archive libraries | `docs/ARCHIVE_DEPENDENCIES.md` | The chain of archive libraries (zipper, zip, tar, xz, sevenzip, archives, rardecode) and the rules for updating them |
 | Issue reviews | `docs/ISSUES/` | Per-issue solution reviews |
 | Spreadsheet | `docs/SPREADSHEET.md` | Spreadsheet mode specification |
+| Terminal junk log | `docs/TERMINAL_JUNK_LOG.md` | Stray paths, stray line feeds and the `f4_sync` directory sync in the embedded terminal. Read it whole before touching that area; never delete or prune it, add to it |
 
 ## AI Context Files
 
@@ -171,6 +182,17 @@ artifacts/       # build artifacts
 - `cmd/f4/architecture_test.go` enforces the layer rules. If a change needs an
   exemption there, the architecture document is what changes first, not the test.
 - The full rules, with the reasoning, are in `.ai-factory/ARCHITECTURE.md`.
+
+### Keys
+
+- Every key f4 reacts to is declared in the action registry: a configurable
+  one in `DefaultKeys`, one a frame handles itself in `NativeKeys` (variants in
+  `NativeKeyAliases`). The Hotkey Configurator lists both.
+- `cmd/f4/key_inventory_test.go` audits every function that compares a key
+  event against a key. A new key in code needs an audit entry and a
+  declaration; `tools/key_inventory_baseline.txt` holds the functions not
+  audited yet and may only shrink. The rules are in `docs/UX_GUIDELINES.md`,
+  "Keys a Frame Handles Itself".
 
 ### Archive libraries
 

@@ -42,6 +42,9 @@ type SFTPVFS struct {
 	title     string
 	decoder   *encoding.Decoder
 	closeOnce sync.Once
+	// bookmarkBase is the address the session was opened from, see
+	// bookmark_path.go; "" for a session opened some other way.
+	bookmarkBase string
 }
 
 type sftpConnectionRefs struct {
@@ -154,6 +157,13 @@ func (v *SFTPVFS) SessionKey() any  { return v.client }
 // its raw remote path (e.g. /root/foo) being recorded as if it were local.
 func (v *SFTPVFS) HistoryEntry() (display, ref string, ok bool) { return netfoxHistoryEntry(v) }
 func (v *SFTPVFS) NavigateHistoryEntry(ref string) bool         { return netfoxNavigateHistoryEntry(v, ref) }
+
+// BookmarkPath implements vfs.BookmarkPathProvider: the folder on the server
+// under the address the session was opened from (bookmark_path.go).
+func (v *SFTPVFS) BookmarkPath(string) (string, bool) {
+	return netfoxBookmarkPath(v.bookmarkBase, v.GetPath())
+}
+func (v *SFTPVFS) setBookmarkBase(base string) { v.bookmarkBase = base }
 
 func (v *SFTPVFS) IsAtRoot() bool {
 	p := v.GetPath()
@@ -329,8 +339,57 @@ func (v *SFTPVFS) Remove(ctx context.Context, p string) error {
 	}
 	return nil
 }
+
 func (v *SFTPVFS) Rename(ctx context.Context, o, n string) error {
-	return v.client.Rename(v.encodePath(o), v.encodePath(n))
+	overwrite, known := vfs.DestinationOverwrite(ctx)
+	return sftpRename(v.client, v.encodePath(o), v.encodePath(n), known && overwrite)
+}
+
+// sftpRenameClient is the part of *sftp.Client that sftpRename uses, so that a
+// server without the replacing rename can be faked in tests.
+type sftpRenameClient interface {
+	Rename(oldname, newname string) error
+	PosixRename(oldname, newname string) error
+	HasExtension(name string) (string, bool)
+	Lstat(p string) (os.FileInfo, error)
+	Remove(path string) error
+}
+
+// sftpPosixRenameExtension is the OpenSSH extension that renames over an
+// existing file, as rename(2) does.
+const sftpPosixRenameExtension = "posix-rename@openssh.com"
+
+// sftpRename renames from to to. The plain SFTP rename (protocol version 3)
+// fails with SSH_FX_FAILURE when the destination exists, which broke saving an
+// edited file over SFTP: the editor stages the new content beside the file and
+// renames it over the original (f4#1716). When the caller allows replacing the
+// destination, use the posix-rename extension; a server without it gets the
+// original moved aside first and put back if the replacement fails.
+func sftpRename(c sftpRenameClient, from, to string, overwrite bool) error {
+	if !overwrite {
+		return c.Rename(from, to)
+	}
+	if _, ok := c.HasExtension(sftpPosixRenameExtension); ok {
+		return c.PosixRename(from, to)
+	}
+	err := c.Rename(from, to)
+	if err == nil {
+		return nil
+	}
+	st, serr := c.Lstat(to)
+	if serr != nil || st.IsDir() {
+		return err
+	}
+	backup := fmt.Sprintf("%s.f4-replaced-%d", to, time.Now().UnixNano())
+	if berr := c.Rename(to, backup); berr != nil {
+		return err
+	}
+	if rerr := c.Rename(from, to); rerr != nil {
+		_ = c.Rename(backup, to)
+		return rerr
+	}
+	_ = c.Remove(backup)
+	return nil
 }
 
 func (v *SFTPVFS) SetAttributes(ctx context.Context, path string, item vfs.VFSItem) error {
@@ -420,6 +479,7 @@ func (v *SFTPVFS) Clone() vfs.VFS {
 	return &SFTPVFS{
 		parent: v.parent, client: v.client, ssh: v.ssh, shared: v.shared,
 		codepage: v.codepage, path: v.GetPath(), title: v.title, decoder: decoder,
+		bookmarkBase: v.bookmarkBase,
 	}
 }
 
@@ -721,7 +781,9 @@ func (p *sftpProvider) CanOpen(ctx context.Context, parent vfs.VFS, pth string) 
 	if err := json.NewDecoder(ctxReader{f, ctx}).Decode(&cfg); err != nil {
 		return false
 	}
-	return cfg.Type == "sftp" || cfg.Type == ""
+	// "scp" is the SFTP backend under another name (f4#187): see
+	// sftpURIProvider for why.
+	return cfg.Type == "sftp" || cfg.Type == "scp" || cfg.Type == ""
 }
 func (p *sftpProvider) Open(ctx context.Context, parent vfs.VFS, pth string) (vfs.VFS, error) {
 	w := parent.(*netFoxVFSWrapper)
@@ -748,6 +810,8 @@ func (p *sftpProvider) Open(ctx context.Context, parent vfs.VFS, pth string) (vf
 	if err != nil {
 		return nil, err
 	}
+	enterStartPath(res, cfg)
+	openedFromConnection(res, w.Base(pth))
 	return res, nil
 }
 
@@ -759,9 +823,16 @@ func (ph *sftpProtocolHandler) BuildExtraUI(cfg *NetFoxConfig, x, y, w, h int) (
 	return nil, func() {}
 }
 
+// scpProtocolHandler lists "scp" among the connection types of the NetFox
+// manager (f4#187). A saved SCP connection is opened by sftpProvider.
+type scpProtocolHandler struct{ sftpProtocolHandler }
+
+func (ph *scpProtocolHandler) Prefix() string { return "scp" }
+
 func init() {
 	vfs.RegisterProvider(&sftpProvider{})
 	RegisterProtocol(&sftpProtocolHandler{})
+	RegisterProtocol(&scpProtocolHandler{})
 }
 
 type sftpFileWrapper struct {

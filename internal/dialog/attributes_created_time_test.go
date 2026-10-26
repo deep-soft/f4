@@ -73,7 +73,6 @@ func TestAttributesDialog_UnixShowsCreatedAccessedChanged(t *testing.T) {
 		value string
 	}{
 		{i18n.Msg("Attributes.Created"), created.Format(attributesTimeFormat)},
-		{i18n.Msg("Attributes.Accessed"), accessed.Format(attributesTimeFormat)},
 		{i18n.Msg("Attributes.Changed"), changed.Format(attributesTimeFormat)},
 	} {
 		if !containsPrefix(texts, want.label) {
@@ -83,9 +82,24 @@ func TestAttributesDialog_UnixShowsCreatedAccessedChanged(t *testing.T) {
 			t.Errorf("dialog lacks the value %q; texts:\n%s", want.value, strings.Join(texts, "\n"))
 		}
 	}
+	// Accessed is the one editable one of the three (f4#1404): a label and an
+	// edit field holding the value.
+	if !containsPrefix(texts, i18n.Msg("Attributes.Accessed")) {
+		t.Errorf("dialog lacks an Accessed label; texts:\n%s", strings.Join(texts, "\n"))
+	}
+	var accessedEdit bool
+	walkUI(dlg.(vtui.UIElement), func(el vtui.UIElement) bool {
+		if e, ok := el.(*vtui.Edit); ok && e.GetText() == accessed.Format(attributesTimeFormat) {
+			accessedEdit = true
+		}
+		return true
+	})
+	if !accessedEdit {
+		t.Errorf("no edit field holds the Accessed time %q", accessed.Format(attributesTimeFormat))
+	}
 
-	// These rows are read-only display: no extra Edit widgets, and M-Time
-	// stays the only editable time field (owner, group, octal, M-Time = 4).
+	// Created and Changed are read-only display: no Edit widgets for them;
+	// the edit fields are owner, group, octal, M-Time and Accessed = 5.
 	var edits int
 	walkUI(dlg.(vtui.UIElement), func(el vtui.UIElement) bool {
 		if _, ok := el.(*vtui.Edit); ok {
@@ -93,8 +107,8 @@ func TestAttributesDialog_UnixShowsCreatedAccessedChanged(t *testing.T) {
 		}
 		return true
 	})
-	if edits != 4 {
-		t.Errorf("edit field count = %d, want 4 (owner, group, octal, M-Time); Created/Accessed/Changed must not be editable", edits)
+	if edits != 5 {
+		t.Errorf("edit field count = %d, want 5 (owner, group, octal, M-Time, Accessed); Created/Changed must not be editable", edits)
 	}
 }
 
@@ -237,4 +251,52 @@ func TestAttributesDialog_TimeRowsLayout(t *testing.T) {
 			vtui.FrameManager.Pop()
 		})
 	}
+}
+
+// f4#1817: the rows go Created, Modified, Metadata (changed), Accessed.
+func TestAttributesDialog_UnixTimeRowsOrder(t *testing.T) {
+	fm := vtui.FrameManager
+	fm.Init(vtui.NewSilentScreenBuf())
+
+	mockVFS := &mockMetadataVFS{VFS: vfs.NewOSVFS(t.TempDir())}
+	mtime := time.Date(2021, 3, 4, 5, 6, 7, 0, time.Local)
+	item := vfs.VFSItem{
+		Name: "a.txt", UnixMode: 0644, MTime: mtime,
+		BTime:         time.Date(2020, 1, 2, 3, 4, 5, 0, time.Local),
+		ATime:         time.Date(2023, 6, 7, 8, 9, 10, 0, time.Local),
+		CTime:         time.Date(2024, 11, 12, 13, 14, 15, 0, time.Local),
+		KnownMetadata: vfs.MetadataExplicit | vfs.MetadataBTime | vfs.MetadataATime | vfs.MetadataCTime,
+	}
+
+	ShowAttributesUnix(nil, mockVFS, "a.txt", item)
+	dlg := fm.GetTopFrame().(vtui.Container)
+	rows := map[string]int{}
+	walkUI(dlg.(vtui.UIElement), func(el vtui.UIElement) bool {
+		switch c := el.(type) {
+		case *vtui.Text:
+			for _, key := range []string{"Attributes.Created", "Attributes.Changed", "Attributes.Accessed"} {
+				if strings.HasPrefix(c.GetText(), i18n.Msg(key)) {
+					rows[key] = c.Y1
+				}
+			}
+		case *vtui.Edit:
+			if c.GetText() == mtime.Format(attributesTimeFormat) {
+				rows["Attributes.MTime"] = c.Y1
+			}
+		}
+		return true
+	})
+	order := []string{"Attributes.Created", "Attributes.MTime", "Attributes.Changed", "Attributes.Accessed"}
+	previous := ""
+	for _, key := range order {
+		if _, ok := rows[key]; !ok {
+			t.Fatalf("no row for %s: %v", key, rows)
+		}
+		if previous != "" && rows[previous] >= rows[key] {
+			t.Errorf("%s (line %d) is not below %s (line %d)", key, rows[key], previous, rows[previous])
+		}
+		previous = key
+	}
+	fm.GetTopFrame().SetExitCode(-1)
+	fm.Pop()
 }

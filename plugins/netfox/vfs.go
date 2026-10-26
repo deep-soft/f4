@@ -7,13 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"github.com/unxed/f4/internal/netproxy"
+	"github.com/unxed/f4/internal/toast"
 	"github.com/unxed/f4/vfs"
+	"github.com/unxed/vtui"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 type NetFoxConfig struct {
@@ -26,6 +29,10 @@ type NetFoxConfig struct {
 	Timeout  string            `json:"Timeout,omitempty"`
 	Codepage string            `json:"Codepage,omitempty"`
 	Options  map[string]string `json:"Options,omitempty"`
+	// Path is the folder the connection opens in, like the path of a Far
+	// connection (nz256, f4#1894); empty opens where the server puts a new
+	// session, the home folder of the user as a rule.
+	Path string `json:"Path,omitempty"`
 
 	// Proxy overrides f4's app-wide proxy for this site alone. ProxyMode 0
 	// is netproxy.ModeGlobal, so connections saved before this existed —
@@ -48,6 +55,24 @@ func (c NetFoxConfig) Proxy() netproxy.Settings {
 		Pass: c.ProxyPass,
 	})
 }
+
+// enterStartPath moves a fresh connection into its saved folder
+// (NetFoxConfig.Path). A folder that is not there, or is not a folder,
+// leaves the connection where it is: it still works, the panel shows the
+// folder it is in, and a toast says why it is not the saved one.
+func enterStartPath(v vfs.VFS, cfg NetFoxConfig) {
+	p := strings.TrimSpace(cfg.Path)
+	if p == "" {
+		return
+	}
+	if err := v.SetPath(p); err != nil {
+		vtui.DebugLog("NETFOX: the start folder %q of %s: %v", p, cfg.Host, err)
+		startPathToast(fmt.Sprintf(vtui.Msg("NetFox.StartFolderMissing"), p, v.GetPath()))
+	}
+}
+
+// startPathToast shows the toast of enterStartPath; a test reads it here.
+var startPathToast = func(message string) { toast.Show(message, 5*time.Second) }
 
 type NetFoxVFS struct {
 	mu   sync.Mutex
@@ -201,10 +226,34 @@ func (v *NetFoxVFS) SaveConfig(name string, cfg NetFoxConfig) error {
 	})
 }
 
-func (v *NetFoxVFS) IsAtRoot() bool         { return true }
-func (v *NetFoxVFS) GetPath() string        { return "net://" }
-func (v *NetFoxVFS) IsAbs(p string) bool    { return strings.HasPrefix(p, "net://") }
-func (v *NetFoxVFS) SetPath(p string) error { return nil }
+func (v *NetFoxVFS) IsAtRoot() bool      { return true }
+func (v *NetFoxVFS) GetPath() string     { return netURIPrefix }
+func (v *NetFoxVFS) IsAbs(p string) bool { return strings.HasPrefix(p, netURIPrefix) }
+
+// SetPath accepts the spellings of the manager's own root and nothing else.
+// The list has no folders, and a net://<name> address (net_uri.go) must reach
+// the URI provider rather than be swallowed here as a folder the manager is
+// "already in": the panel tries the current file system first.
+func (v *NetFoxVFS) SetPath(p string) error {
+	switch strings.TrimRight(p, "/") {
+	case "", ".", "net:":
+		return nil
+	}
+	return fmt.Errorf("netfox: the connection list has no folder %q: %w", p, os.ErrNotExist)
+}
+
+// BookmarkPath implements vfs.BookmarkPathProvider for the connection
+// manager: a bookmark made with the cursor on a saved connection is the
+// address of that connection, so a connection is bookmarked without being
+// opened; anywhere else in the list it is the manager itself.
+func (v *NetFoxVFS) BookmarkPath(cursor string) (string, bool) {
+	if cursor != "" && cursor != ".." && cursor != "<Add connection>" {
+		if _, ok := v.getConfigs()[cursor]; ok {
+			return netConnectionAddress(cursor), true
+		}
+	}
+	return netURIPrefix, true
+}
 
 // HistoryEntry implements vfs.HistoryPathProvider. The root screen is a list
 // of saved connections, not a folder, so it never has anything worth

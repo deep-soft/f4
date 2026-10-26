@@ -339,10 +339,10 @@ func TestPanelsFrame_DriveMenuListsAssignedBookmarks(t *testing.T) {
 
 	row := -1
 	for i, it := range menu.Items {
-		if strings.HasPrefix(it.Text, "&6  ") {
+		if strings.HasPrefix(it.Text, "&6 ") {
 			row = i
 		}
-		for _, empty := range []string{"&0  ", "&1  ", "&9  "} {
+		for _, empty := range []string{"&0 ", "&1 ", "&9 "} {
 			if strings.HasPrefix(it.Text, empty) {
 				t.Errorf("unassigned slot listed: %q", it.Text)
 			}
@@ -494,7 +494,7 @@ func driveMenuFromFrame(frame vtui.Frame) (*vtui.VMenu, bool) {
 // wantDriveMenuRow re-derives from the rendered menu the row the cursor is
 // supposed to open on for a panel sitting at cur: the drive entry that owns
 // cur when the menu lists one (Windows drive letters), otherwise the "Other
-// panel" entry at row 0. Deliberately independent of driveMenuDefaultPos, so
+// panel" entry. Deliberately independent of driveMenuDefaultPos, so
 // the assertions still test something, and independent of the platform, so
 // the runner's drive layout cannot flip them -- GitHub's Windows images check
 // the tree out on D:, which is what made this a hard-coded 0 no longer true.
@@ -510,6 +510,17 @@ func wantDriveMenuRow(menu *vtui.VMenu, cur string) int {
 		}
 	}
 	return 0
+}
+
+func otherPanelRow(menu *vtui.VMenu) int {
+	want := strings.ReplaceAll(i18n.Msg("Panel.Other"), "&", "")
+	for i, item := range menu.Items {
+		// The row sits in the Tools section, after the reserved hotkey column.
+		if strings.TrimSpace(strings.ReplaceAll(item.Text, "&", "")) == want {
+			return i
+		}
+	}
+	return -1
 }
 
 func TestPanelsFrame_DriveMenuBookmarkKeys(t *testing.T) {
@@ -740,7 +751,7 @@ func TestPanelsFrame_RightClickPanelPathOpensDriveMenuForThatPanel(t *testing.T)
 		t.Fatal("path context click incorrectly captured a panel drag")
 	}
 	menu := findDriveMenu(t)
-	menu.OnAction(0) // "Other panel" must apply to the right panel.
+	menu.OnAction(otherPanelRow(menu)) // "Other panel" must apply to the right panel.
 	if got := right.Vfs.GetPath(); got != leftPath {
 		t.Fatalf("drive menu changed path %q, want right panel to receive %q", got, leftPath)
 	}
@@ -2841,6 +2852,58 @@ func TestPanelsFrame_QuitConfirmation_Cancel(t *testing.T) {
 		t.Error("Application shut down even after exit was canceled")
 	}
 }
+
+// A held Ctrl+W queues its repeats in the event channel while the exit
+// confirmation is up; each queued repeat re-emits CmQuit. Without a guard
+// every repeat stacked another copy of the dialog, so the user had to press
+// Cancel once per queued event.
+func TestPanelsFrame_QuitConfirmation_NoDuplicateOnRepeat(t *testing.T) {
+	fm := vtui.FrameManager
+	fm.Init(vtui.NewSilentScreenBuf())
+	pf := NewPanelsFrame()
+	defer pf.Close()
+	fm.Push(pf)
+
+	oldConfirm := config.App.ConfirmExit
+	config.App.ConfirmExit = true
+	t.Cleanup(func() { config.App.ConfirmExit = oldConfirm })
+
+	pf.HandleCommand(vtui.CmQuit, nil)
+	top := fm.GetTopFrame()
+	if top == nil || top.GetTitle() != i18n.Msg("Quit.Title") {
+		t.Fatal("Quit dialog didn't appear")
+	}
+	if !QuitConfirmationOpen() {
+		t.Fatal("QuitConfirmationOpen() = false while the dialog is up")
+	}
+
+	// Queued repeats of a held Ctrl+W re-emit CmQuit while the dialog is up.
+	for i := 0; i < 5; i++ {
+		pf.HandleCommand(vtui.CmQuit, nil)
+	}
+	if got := fm.GetTopFrame(); got != top {
+		t.Errorf("repeated CmQuit stacked a duplicate dialog: top %q, want the original", got.GetTitle())
+	}
+
+	// Real cancel path: Esc/Cancel sets the exit code and marks the dialog done.
+	top.SetExitCode(-1)
+	if QuitConfirmationOpen() {
+		t.Error("QuitConfirmationOpen() still true after the dialog was dismissed")
+	}
+
+	// The guard must not stick: a fresh CmQuit opens a new confirmation.
+	pf.HandleCommand(vtui.CmQuit, nil)
+	if got := fm.GetTopFrame(); got == nil || got.GetTitle() != i18n.Msg("Quit.Title") {
+		t.Fatal("CmQuit after cancel didn't open a new confirmation")
+	}
+	got := fm.GetTopFrame()
+	got.SetExitCode(-1)
+
+	if fm.IsShutdown() {
+		t.Error("Application shut down even after exit was canceled")
+	}
+}
+
 func TestPanelsFrame_DriveMenu_OtherPanel(t *testing.T) {
 	vtui.FrameManager.Init(vtui.NewSilentScreenBuf())
 	theme.SetDefaultF4Palette()
@@ -2866,7 +2929,7 @@ func TestPanelsFrame_DriveMenu_OtherPanel(t *testing.T) {
 		t.Fatal("Drive menu not opened")
 	}
 
-	// "Other panel" stays at index 0, but the cursor now opens on the drive
+	// "Other panel" is a tool below the platform drives, and the cursor opens on the drive
 	// the panel currently shows when the menu lists it (driveMenuDefaultPos,
 	// far2l parity), so the expected row depends on where the panel sits.
 	if menu.GetTitle() != i18n.Msg("Drive.Title") {
@@ -2877,8 +2940,8 @@ func TestPanelsFrame_DriveMenu_OtherPanel(t *testing.T) {
 		t.Errorf("Menu state invalid: pos=%d, want %d (panel at %q)", menu.SelectPos, want, cur)
 	}
 
-	// Trigger "Other panel" (idx 0)
-	menu.OnAction(0)
+	// Trigger "Other panel" by its rendered row.
+	menu.OnAction(otherPanelRow(menu))
 
 	// Left panel VFS path must now match Right panel's path
 	got := pf.Panels[0].(*FileSystemPanel).Vfs.GetPath()
@@ -2946,7 +3009,7 @@ func TestPanelsFrame_TerminalTabAutoComplete(t *testing.T) {
 	}
 }
 
-func TestDriveMenu_SmartHotkeys(t *testing.T) {
+func TestDriveMenuToolsHaveNoAutomaticHotkeys(t *testing.T) {
 	vtui.FrameManager.Init(vtui.NewSilentScreenBuf())
 	pf := NewPanelsFrame()
 	defer pf.Close()
@@ -2999,11 +3062,11 @@ func TestDriveMenu_SmartHotkeys(t *testing.T) {
 	nfText := menu.Items[nfIdx].Text
 	nullText := menu.Items[nullIdx].Text
 
-	if !strings.Contains(nfText, "&N") {
-		t.Errorf("NetFox should have 'N' as hotkey: %q", nfText)
+	if strings.Contains(nfText, "&") {
+		t.Errorf("NetFox should have no automatic hotkey: %q", nfText)
 	}
-	if !strings.Contains(nullText, "N&u") {
-		t.Errorf("Null VFS should have 'u' as hotkey (N is taken): %q", nullText)
+	if strings.Contains(nullText, "&") {
+		t.Errorf("Null VFS should have no automatic hotkey: %q", nullText)
 	}
 }
 
@@ -3336,6 +3399,7 @@ func TestPanelsFrame_VimHotkeys_Comprehensive(t *testing.T) {
 		{VFSItem: vfs.VFSItem{Name: "fileA"}},
 		{VFSItem: vfs.VFSItem{Name: "fileB"}},
 		{VFSItem: vfs.VFSItem{Name: "fileC"}},
+		{VFSItem: vfs.VFSItem{Name: "jfile"}}, // a name 'j' can start: fast find rejects a character that matches nothing
 	}
 	fsp.Refresh()
 	fsp.SetCursorIndex(1) // On fileA
@@ -3397,7 +3461,7 @@ func TestPanelsFrame_VimHotkeys_Comprehensive(t *testing.T) {
 	// `pf.ProcessKey` will return `false` because Vim logic is skipped,
 	// then it will fall through to `fsp.ProcessKey` which will handle fast-find and return `true`.
 	pressKey(pf, &vtinput.InputEvent{Type: vtinput.KeyEventType, KeyDown: true, Char: 'j'})
-	if fsp.GetCursorIndex() != 1 {
+	if fsp.GetCursorIndex() == 2 {
 		t.Error("'j' was handled as Vim navigation despite Fast Find being active")
 	}
 	if fsp.FastFindStr != "j" {
@@ -4376,5 +4440,43 @@ func TestPanelsFrame_SyncPassivePanel(t *testing.T) {
 	// Already in sync: nothing to do.
 	if pf.SyncPassivePanel() {
 		t.Fatal("syncPassivePanel should be a no-op when both panels show the same directory")
+	}
+}
+
+func TestMiddleClickKeyKeepsShiftAndCtrl(t *testing.T) {
+	plain := middleClickKey(&vtinput.InputEvent{
+		Type: vtinput.MouseEventType, KeyDown: true,
+		ButtonState: vtinput.FromLeft2ndButtonPressed,
+	})
+	if plain.Type != vtinput.KeyEventType || !plain.KeyDown || plain.VirtualKeyCode != vtinput.VK_RETURN || plain.ControlKeyState != 0 {
+		t.Fatalf("wheel click = %+v, want a plain Enter", plain)
+	}
+
+	shift := middleClickKey(&vtinput.InputEvent{
+		Type: vtinput.MouseEventType, KeyDown: true,
+		ButtonState:     vtinput.FromLeft2ndButtonPressed,
+		ControlKeyState: vtinput.ShiftPressed | vtinput.NumLockOn,
+	})
+	if shift.VirtualKeyCode != vtinput.VK_RETURN || shift.ControlKeyState != vtinput.ShiftPressed {
+		t.Fatalf("Shift + wheel click = %+v, want Shift+Enter", shift)
+	}
+
+	ctrl := middleClickKey(&vtinput.InputEvent{
+		Type: vtinput.MouseEventType, KeyDown: true,
+		ButtonState:     vtinput.FromLeft2ndButtonPressed,
+		ControlKeyState: vtinput.RightCtrlPressed,
+	})
+	if ctrl.VirtualKeyCode != vtinput.VK_RETURN || ctrl.ControlKeyState != vtinput.RightCtrlPressed {
+		t.Fatalf("Ctrl + wheel click = %+v, want Ctrl+Enter", ctrl)
+	}
+
+	// Alt does not carry over: Alt + wheel click is a plain Enter.
+	alt := middleClickKey(&vtinput.InputEvent{
+		Type: vtinput.MouseEventType, KeyDown: true,
+		ButtonState:     vtinput.FromLeft2ndButtonPressed,
+		ControlKeyState: vtinput.LeftAltPressed,
+	})
+	if alt.ControlKeyState != 0 {
+		t.Fatalf("Alt + wheel click = %+v, want a plain Enter", alt)
 	}
 }

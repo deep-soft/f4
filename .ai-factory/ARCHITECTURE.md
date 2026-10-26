@@ -9,6 +9,11 @@ process, but hard module boundaries drawn along Go package lines. A module is a 
 package; its public API is its exported identifiers; nobody reaches into another
 module's internals.
 
+Full builds link Android, iOS and CloudFox in process. Their nested Go modules
+also produce standalone RPC executables for lite's downloadable plugins. Build-tag
+files in `internal/plughost` select this boundary; an installed external copy must
+not replace the same built-in provider in a full build.
+
 The tree follows that pattern throughout. `vfs/`, `sdk/` and `plugins/*` are the
 public contract; the application is 40 packages under `internal/`, in four
 layers, with an acyclic dependency graph and no upward edges. `cmd/f4` is the
@@ -86,6 +91,7 @@ f4/
 │   ├── panel/                     # file panels, sorting, navigation, quick view, info
 │   ├── editor/                    # F4 editor on top of internal/piecetable
 │   ├── viewer/                    # F3 viewer, hex, disasm
+│   ├── findfile/                   # live Find File search, results and root-child progress
 │   ├── dialog/                    # modal dialogs, help, settings screens
 │   ├── cmdline/                   # command line, prefixes, apply-command
 │   ├── macro/                     # macro engine and Lua macro API
@@ -101,6 +107,7 @@ f4/
 │   ├── update/                    # self-update, elevation, helper args
 │   ├── fusefs/                    # FUSE mounting
 │   ├── textlayout/                # text layout and wrapping
+│   ├── diffview/                  # side-by-side compare-by-content view
 │   ├── vtvibe/                    # vtvibe session/provider layer
 │   │
 │   │  # layer 0 — leaves; each may import internal/ini and nothing else of ours
@@ -121,6 +128,7 @@ f4/
 │   ├── semantic/                  # the GUI semantic protocol's shared fields
 │   ├── sheet/                     # spreadsheet mode
 │   ├── sysinfo/                   # cpu / mem / fs / gpu info, drives
+│   ├── textdiff/                  # Myers line diff for the compare-by-content view
 │   ├── textsearch/                # text search
 │   ├── theme/                     # colours, colour space, styles + embedded styles/
 │   ├── toast/                     # transient notifications
@@ -294,15 +302,16 @@ silence; this prose can, and the check for that is at the end of this section.
 
 **Layer 0 — leaves, importing no package of ours but `internal/ini`:**
 `vfs`, `sdk`, `internal/action`, `internal/appcmd`, `internal/colorer`,
-`internal/config`, `internal/history`, `internal/i18n`, `internal/ini`,
-`internal/keymap`, `internal/luaplug`, `internal/netproxy`, `internal/numeric`,
-`internal/piecetable`, `internal/semantic`, `internal/sheet`,
-`internal/sysinfo`, `internal/testutil`, `internal/textsearch`,
-`internal/theme`, `internal/toast`, `internal/ttyx`, `internal/unpack`,
-`internal/wincon`.
+`internal/config`, `internal/frameborder`, `internal/history`, `internal/i18n`,
+`internal/ini`, `internal/keymap`, `internal/luaplug`, `internal/netproxy`,
+`internal/numeric`, `internal/piecetable`, `internal/semantic`, `internal/sheet`,
+`internal/sysinfo`, `internal/testutil`, `internal/textdiff`,
+`internal/textsearch`, `internal/theme`, `internal/toast`, `internal/ttyx`,
+`internal/unpack`, `internal/vtvibe/ap`, `internal/wheel`, `internal/wincon`.
 
 **Layer 1 — subsystems over the leaves:** `internal/fileops`,
 `internal/fusefs` → `vfs`, `internal/textlayout` → `internal/piecetable`,
+`internal/diffview` → `internal/textdiff`, `internal/theme`, `internal/i18n`,
 `internal/update`, `internal/vtvibe` → `vfs`.
 
 **Layer 2 — plugins and hosts:** `plugins/*` → `vfs`, `sdk`, `internal/*`;

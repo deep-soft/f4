@@ -8,6 +8,8 @@ Up/Down navigation stays within its active pane; content controls wrap at the en
 
 Numeric fields use compact inline inputs. Providers can set the optional InputWidth character-width hint for short text values such as ports; it does not restrict stored value length. Long-text fields, including filename masks, paths and commands, retain full-width editors beneath their captions.
 
+The terminal color controls use two aligned columns when the page is wide enough for both labels and `#RRGGBB` editors; narrower pages return to one field per row.
+
 Russian labels, descriptions, choices, group names and operation messages are provided in `cmd/f4/lang/ru.lng`. Unkeyed provider text can resolve through `f4settings.ResourceKey`; provider-owned translations take precedence. Literal user values and external identifiers bypass translation. Formatted descriptions preserve arguments such as profile paths, and provider errors retain their English diagnostics and error chains while exposing localized display text. Russian coverage tests exercise core and all bundled providers.
 
 ## Entry points and editing contract
@@ -61,6 +63,7 @@ The original-dialog column links to the original implementation and its backing 
 | PanelScrollbarMode | panels / File listing | [actionPanelSettings](../cmd/f4/actions.go#L3727), [actionPanelSettings](../cmd/f4/actions.go#L3728), [actionPanelSettings](../cmd/f4/actions.go#L3840) | settings.ini / Panel / PanelScrollbarMode | [actions.go](../cmd/f4/actions.go#L3727), [actions.go](../cmd/f4/actions.go#L3728), [actions.go](../cmd/f4/actions.go#L3840) | Panel scrollbar: Hide the scrollbar, show a minimal one, or show the full scrollbar with arrows. Takes effect: live. Choices: 0:Off;1:Minimal;2:Full |
 | ArchiveTarIndexCache | panels / Directory loading | none: no original dialog | settings.ini / Panel / ArchiveTarIndexCache | [tar_index.go](../plugins/archive/tar_index.go) | Cache tar archive indexes: Keep the file index of an opened tar archive in the cache, so opening it again is instant. Off rebuilds the index each time the archive is opened: slower, but never out of date. Takes effect: live. |
 | SyncPanelLoad | panels / Directory loading | [actionPanelAdditionalSettings](../cmd/f4/actions.go#L3880), [actionPanelAdditionalSettings](../cmd/f4/actions.go#L4015) | settings.ini / Panel / SyncPanelLoad | [actions.go](../cmd/f4/actions.go#L3880), [actions.go](../cmd/f4/actions.go#L4015), [file_panel.go](../cmd/f4/file_panel.go#L736) | Wait for complete directory listing: Replace the listing only when all directory results are ready and bypass cached previews. Off permits incremental results. It does not block all UI work. Takes effect: next directory load. |
+| WatchDirectories | panels / Directory loading | none: no original dialog | settings.ini / Panel / WatchDirectories | [dirwatch.go](../internal/panel/dirwatch.go) | Refresh panels when files change: Re-read a panel showing a local directory when files appear, vanish or change there, keeping the cursor and selection. Uses the system's change notifications where available and periodic comparison elsewhere; archives, plugin and remote panels are never watched. Takes effect: live. |
 | InfoPanelCPUGPU | panels / Information panels | [actionPanelAdditionalSettings](../cmd/f4/actions.go#L3891), [actionPanelAdditionalSettings](../cmd/f4/actions.go#L4018) | settings.ini / Panel / InfoPanelCPUGPU | [actions.go](../cmd/f4/actions.go#L3891), [actions.go](../cmd/f4/actions.go#L4018), [info_panel.go](../cmd/f4/info_panel.go#L843) | Show CPU and GPU information: Include locally collected CPU and GPU sections when the information provider does not supply authoritative information. Takes effect: live. |
 | InfoPanelBytes | panels / Information panels | Core setting bound by its canonical backing value | settings.ini / Panel / InfoPanelBytes | [action_registry.go](../cmd/f4/action_registry.go#L1905), [info_panel.go](../cmd/f4/info_panel.go#L1116) | Show sizes in bytes: Display raw bytes instead of human-readable sizes in information and quick-view panels. Takes effect: live. |
 | NavigationMode | panels / Typing and focus | [actionPanelSettings](../cmd/f4/actions.go#L3759), [actionPanelSettings](../cmd/f4/actions.go#L3769), [actionPanelSettings](../cmd/f4/actions.go#L3857) | settings.ini / Panel / NavigationMode | [actions.go](../cmd/f4/actions.go#L3759), [actions.go](../cmd/f4/actions.go#L3769), [actions.go](../cmd/f4/actions.go#L3857) | Panel navigation: Classic types into the command line. Vim adds j/k and double dd/cc/mm actions. Search-first separates filename-search and command focus. Takes effect: live. Choices: 0:Classic;1:Vim;2:Search first |
@@ -101,6 +104,7 @@ The original-dialog column links to the original implementation and its backing 
 | EditorAutoComplete | editor / Completion | [actionEditorSettings](../cmd/f4/actions.go#L2832), [actionEditorSettings](../cmd/f4/actions.go#L3022) | settings.ini / Editor / AutoComplete | [actions.go](../cmd/f4/actions.go#L2832), [actions.go](../cmd/f4/actions.go#L3022), [editor_view.go](../cmd/f4/editor_view.go#L463) | Editor completion: Enable completion in newly opened named files whose basenames match the configured masks. Takes effect: new editors. |
 | EditorAutoCompleteMask | editor / Completion | [actionEditorSettings](../cmd/f4/actions.go#L2855), [actionEditorSettings](../cmd/f4/actions.go#L3027) | settings.ini / Editor / AutoCompleteMask | [actions.go](../cmd/f4/actions.go#L2855), [actions.go](../cmd/f4/actions.go#L3027), [editor_view.go](../cmd/f4/editor_view.go#L464) | Completion filename masks: Semicolon-separated, case-insensitive filename patterns selecting files eligible for editor completion. Takes effect: new editors. |
 | EditorCrosshair | editor / Visual aids | [actionEditorSettings](../cmd/f4/actions.go#L2837), [actionEditorSettings](../cmd/f4/actions.go#L3023) | settings.ini / Editor / Crosshair | [actions.go](../cmd/f4/actions.go#L2837), [actions.go](../cmd/f4/actions.go#L3023), [colorer_settings.go](../cmd/f4/colorer_settings.go#L80) | Show cursor crosshair: Draw cursor guide lines using the selected axis mode. Takes effect: live. |
+| EditorShowControlChars | editor / Visual aids | Settings Center | settings.ini / Editor / ShowControlChars | [config.go](../internal/config/config.go), [view.go](../internal/editor/view.go) | Show control characters: Draw control characters as one-cell symbols such as ␀ and ␛ in newly opened editors, instead of a placeholder. The Editor > Options toggle changes it for one editor. Takes effect: new editors. |
 | EditorCrossMode | editor / Visual aids | [actionColorerSettings](../cmd/f4/colorer_settings.go#L130), [actionColorerSettings](../cmd/f4/colorer_settings.go#L225) | settings.ini / Editor / CrossMode | [colorer_settings.go](../cmd/f4/colorer_settings.go#L83), [colorer_settings.go](../cmd/f4/colorer_settings.go#L130), [colorer_settings.go](../cmd/f4/colorer_settings.go#L225) | Crosshair axes: Select no guide, a vertical guide, a horizontal guide, or both. Colorer can supply guide colors but the behavior is editor-wide. Takes effect: live. Choices: 0:None;1:Vertical;2:Horizontal;3:Both |
 | EditorMarkOccurrences | editor / Visual aids | [actionEditorSettings](../cmd/f4/actions.go#L2846), [actionEditorSettings](../cmd/f4/actions.go#L3024) | settings.ini / Editor / MarkOccurrences | [actions.go](../cmd/f4/actions.go#L2846), [actions.go](../cmd/f4/actions.go#L3024), [editor_view.go](../cmd/f4/editor_view.go#L4863) | Highlight selected-text occurrences: Highlight other exact occurrences of an ordinary single-line selection of 2-256 bytes containing non-whitespace. This does not automatically highlight the cursor word. Takes effect: live. |
 | EditorAutodetectCodePage | editor / Text encoding | [actionEditorSettings](../cmd/f4/actions.go#L2812), [actionEditorSettings](../cmd/f4/actions.go#L3010) | settings.ini / Editor / AutodetectCodePage | [actions.go](../cmd/f4/actions.go#L865), [actions.go](../cmd/f4/actions.go#L2812), [actions.go](../cmd/f4/actions.go#L3010) | Detect editor encoding: Detect text encoding when opening a file in the editor. Takes effect: new editors. |
@@ -169,9 +173,9 @@ Every listed field is independently described in its provider catalog. Ordered s
 
 | Canonical collection / fields | Original menu → dialog → subdialog | New category | Store and consuming implementation |
 |---|---|---|---|
-| `associations`: mask, description; Enter/AltEnter/F3/AltF3/F4/AltF4 commands and enable flags | Files → File associations → Edit association | associations | `settings/associations.ini`; `file_associations.go`, `file_associations_ui.go`. Alternate slots remain stored and unavailable because current dispatch has no consumer. |
+| `associations`: mask, description; Enter/AltEnter/F3/AltF3/F4/AltF4 commands and enable flags | Files → File associations → Edit association | associations | `settings/associations.ini`; `file_associations.go`, `file_associations_ui.go`. The AltExec slot runs on Ctrl+PgDn over a file (f4#1741; a file without a matching AltExec association keeps entering the archive or opening the plugin view). The AltView slot runs on Alt+F3 over a file (f4#1741; a file without a matching AltView association opens in the hex viewer). The AltEdit slot runs on Alt+F4 over a file (f4#1741; a file without a matching AltEdit association opens in the editor that F4 does not use: the external one, or the built-in one when UseExternalEditor is on). |
 | `bookmarks`: ten paths; retained plugin/file/data metadata | Drive chooser → bookmarks; numbered folder shortcuts | drives | Existing bookmark file; `bookmarks.go`. Reordering changes digit slots. |
-| `drive-links`: name, path, hotkey | Drive chooser → named links → edit | drives | Existing links file; `drive_bookmarks.go`. |
+| `drive-links`: name, path, hotkey, global hotkey | Drive chooser → named links → edit | drives | Existing links file; `drive_bookmarks.go`. The global hot key (f4#2171) is a press-to-capture field (a `Chord` field with `InputWidth` over 1) in the main window and on the Links page. A key that a command, a macro, a built-in key or a plugin already uses is refused as it is pressed and again on Apply, unless the file already gives it to the link; the link dialog of the drive menu can take such a key ([BOOKMARKS.md](BOOKMARKS.md#global-hot-key-f42171)). |
 | `usermenu.*`: label, activation key, submenu flag, parent, multiline commands | User menu → F4 / Insert → item/submenu editor | menus | Global INI, executable-scoped and ancestor-local FarMenu files remain separate sources and separate drafts; `user_menu_ui.go`. |
 | `bindings`: action, chord, area, condition | Options → Hotkey configurator → assign → area/condition → chord | hotkeys | `hotkeys.ini`; `hotkeys.go`. Native frame-owned chords are not editable bindings. |
 | `envman.profiles`: kind, name, enabled, ordered variable lines | Environment Manager → profile editor | terminal | Environment Manager JSON; `plugins/envman`. Apply reconciles the environment only after a successful save. Separators are preserved. |
@@ -218,7 +222,7 @@ Every listed field is independently described in its provider catalog. Ordered s
 | `mediainfo.ShowInPluginMenu`, `EnableQuickView`, `UseEditor`, `Prefix`, `Language`, `Template` | Plugin configuration → MediaInfo | metadata | MediaInfo settings JSON; plugin report rendering, prefix registration and Quick View contribution. |
 | `visren.EditorFormat`, `visren.WordDiv` | VisRen configuration; rename dialog → word delimiters | operations | `visren.json`; `plugins/visren/config.go`, transformations and editor-format generation. Saving delimiters retains the editor format. |
 | `envman.IgnoredVariables`, `envman.AlwaysUseEditor` | Environment Manager configuration | terminal | Environment Manager configuration; process/shell reconciliation and editor workflow preference. |
-| `ai.key`, `ai.model` | Options → AI setup | ai | `vtvibe.ini`, `vtvibe_host.go`. Key precedence: GEMINI_API_KEY, GOOGLE_API_KEY, OPENAI_API_KEY, saved key. The effective source is displayed without its secret. |
+| `ai.provider`, `ai.base_url`, `ai.key`, `ai.model`, `ai.allow_model_switch`, `ai.allow_rename`, `ai.nonstop`, `ai.ask_each`, `ai.github_token` | Options → AI setup | ai | `vtvibe.ini`, `vtvibe_host.go`, presets in `internal/vtvibe/providers.go`. The provider fills in the address (Local server and Custom address take `base_url`) and names the key variables: GEMINI_API_KEY/GOOGLE_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, XAI_API_KEY, MISTRAL_API_KEY, DEEPSEEK_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, then the saved key. An empty model is the provider's default. The effective source is displayed without its secret. The two `allow_` switches (on by default) give the bot the `set_model` and `rename_dialog` tools (f4#1842). `nonstop` (off by default) is the working mode of dialogs that did not choose one with `ai:mode`. `ask_each` (off by default) makes workers and the bot ask before each command, file change or MCP tool not covered by `ai/allow.txt`. `github_token` goes to the commands of the bot and the workers as GH_TOKEN and GITHUB_TOKEN unless the dialog has its own (`ai:token`). |
 
 ## Explicit operations and exclusions
 
@@ -436,6 +440,16 @@ provider checks concurrent changes and saves before replacing runtime bindings.
 SearchExactOnHit is available under Keyboard & shortcuts and takes effect when
 the configurator is next opened; it never changes sidebar search behavior.
 
+The table also lists the global hot key of every drive-menu link (f4#2171, see
+`BOOKMARKS.md`). The tab reads and changes them in the window's own draft of the
+Drive links collection, so the Drive links page and the tab show the same keys,
+the tab lists its rows again when it comes back into view, and one Apply writes
+both. Assign on a link row opens the link dialog, which checks the key against
+the tab's draft of the hotkey table and may take it from a command there. The
+record then carries `link.GlobalHotkeyChecked`, not a field and never written
+to the links file, so Apply does not refuse that key for a command only the
+live table still has.
+
 
 ## Contextual editor restoration
 
@@ -445,7 +459,7 @@ workflows; those redirects are removed:
 
 | Context | Local interaction | Shared Settings storage/logic |
 | --- | --- | --- |
-| Drive chooser Insert / edit link | Name, path and shortcut dialog; returns to drive chooser | `panel.DriveBookmark`, `LoadDriveBookmarks`, `SaveDriveBookmarks`; Drive chooser drive links |
+| Drive chooser Insert / edit link | Name, path, menu hot key and global hot key dialog; asks before taking a global hot key from a command, macro or another link; returns to drive chooser | `panel.DriveBookmark`, `LoadDriveBookmarks`, `SaveDriveBookmarks`; Drive chooser drive links |
 | Numbered bookmarks edit | Path input for the selected slot | `panel.BookmarkSet`, `SaveBookmarks`; Drive chooser bookmark slots |
 | User menu create/edit item or submenu | Original entry editor with source/scope retained | User-menu tree and source-specific writers; User menus |
 | NetFox add/edit connection | Original connection dialog | NetFox configuration store; Network connections |
@@ -485,3 +499,46 @@ then month/year newest first. Groups are refreshed on the first panel timer tick
 after midnight. Unknown metadata stays last; the parent row stays first outside
 groups. Reverse leaves both anchors and the separate Folders group in place.
 Folder sizes join size buckets only after explicit size calculation.
+
+## Clipboard images
+
+File operations → Clipboard images configures panel paste (`Panel.Paste`, Ctrl+V
+and Shift+Insert). Defaults are PNG, default lossless PNG compression, JPEG quality
+90, prefix `screenshot`, stem template `!{prefix}!!{seq}!`, and digit format `000`.
+Settings persist in `[ClipboardImages]` using Format, PNGCompression, JPEGQuality,
+Prefix, Template and DigitFormat. Changes use the normal draft/Apply/Cancel flow
+and take effect on the next paste.
+
+An image-only clipboard saves immediately. If both image and text are offered,
+f4 shows a read-only, scrollable text preview and Save image / Paste text / Cancel
+buttons. Text-only paste continues inserting into the command line. Editor,
+dialog and hidden-panel terminal paste retain their existing behavior.
+
+The filename compiler reuses Ctrl+G scalar substitutions and input prompts.
+`!{prefix}!` inserts literal prefix text; exactly one `!{seq}!` supplies the
+sequence. Lists, list files, paths and invalid filename characters are rejected.
+Prompt values are collected once and never reinterpreted as template syntax.
+The selected image format supplies `.png` or `.jpg` automatically. DigitFormat
+is 1–20 zeros specifying minimum decimal width, with no numeric upper bound.
+For the expanded naming pattern and selected extension, all destination entries
+(including directories, hidden and panel-filtered files) contribute to the maximum
+sequence. The next file uses maximum + 1, beginning at 1 in an empty sequence.
+Directory case semantics are checked through an alternate spelling when available.
+
+The destination VFS and panel context are captured before clipboard reading.
+A private VFS clone keeps navigation from redirecting writes. Safe destinations
+must advertise HasWrite and HasAtomicNoReplaceRename; the workflow stages a
+random temporary file and publishes it with DestinationOverwrite=false. It
+retries sequence collisions and removes temporary files after failures or
+cancellation. Completion focuses the new file only if its original panel still
+shows the destination; marked files are preserved. Paste completion closes the
+transient panel search/filter and reveals the saved entry even when hidden-file
+display is disabled, without changing the global hidden-file preference.
+
+Clipboard images are read by goclip. f4 pins the tagged
+[Zoinen/goclip image-support fork](https://github.com/Zoinen/goclip/releases/tag/v0.1.3-clipboard.1)
+until the API is available upstream. Windows supports PNG and uncompressed DIB,
+macOS reads PNG/TIFF through AppKit using the system JXA bridge, X11 negotiates
+native image targets, and Wayland requires wl-paste from wl-clipboard. Unsupported
+clipboard transports retain text paste; no terminal image-transfer protocol is
+introduced. PNG preserves transparency; JPEG composites it onto white.

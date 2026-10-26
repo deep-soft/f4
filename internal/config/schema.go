@@ -57,6 +57,26 @@ func ParseMacKeysMode(value string) string {
 	}
 }
 
+// The letter keys of the audio player (Ctrl+Shift+M), as written to
+// settings.ini: WinAmp's Z X C V B, YouTube's K J L M, Shift+N, Shift+P and
+// the digits, or both, which do not share a key (f4#2185).
+const (
+	PlayerKeysBoth    = "both"
+	PlayerKeysWinAmp  = "winamp"
+	PlayerKeysYouTube = "youtube"
+)
+
+// ParsePlayerKeys normalizes a settings.ini value. Anything unrecognized is
+// both schemes, so no key stops working over a typo.
+func ParsePlayerKeys(value string) string {
+	switch v := strings.ToLower(strings.TrimSpace(value)); v {
+	case PlayerKeysWinAmp, PlayerKeysYouTube:
+		return v
+	default:
+		return PlayerKeysBoth
+	}
+}
+
 // ---- from colorer_settings.go ----
 // Cross drawing modes. FarColorer calls the option "Show cross" and lets the
 // scheme pick the axes through its parameters; those are not reachable through
@@ -131,7 +151,7 @@ func NormalizeStartupGuiBackend(value string) string {
 	switch lower {
 	case "win32", "winapi", "gdi", "win32gui":
 		return "win32"
-	case "gogpu", "ebiten", "x11", "wayland":
+	case "gogpu", "ebiten", "x11", "wayland", "cocoa":
 		return lower
 	}
 	return ""
@@ -292,6 +312,9 @@ const (
 	DriveMenuShowRemote
 	DriveMenuDetectVirtual
 	DriveMenuShowBookmarks
+	// Kept unset by default so profiles written before f4#1148 continue to show
+	// Links. Settings Center presents the inverse as "Show links".
+	DriveMenuHideLinks
 )
 
 const DefaultDriveMenuOptions = DriveMenuShowType |
@@ -371,6 +394,11 @@ const StartupAutoBackend = "auto"
 // photograph on a slow machine is a few seconds; a converter that has
 // gone to sleep on a malformed file is forever.
 const DefaultImageExternalTimeout = 20
+
+// DefaultElevationIdleSeconds is how long the elevated helper of Windows may
+// stay idle before f4 closes it and asks for administrator rights again
+// (f4#1768).
+const DefaultElevationIdleSeconds = 120
 
 // The parsed form of App.ImageDecoderPriority. The raw string is the
 // setting; this is what a reader of the setting actually needs, so it lives

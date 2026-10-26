@@ -1,7 +1,10 @@
 package plughost
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -105,38 +108,6 @@ func TestFirstPartyPlugRingItemsIncludesIOS(t *testing.T) {
 	}
 }
 
-// TestFirstPartyPlugRingItemsIncludesSQLite is TestFirstPartyPlugRingItemsIncludesCloudfox's
-// sibling for f4#1178's SQLite extraction (part 3 of 4), with the same shape
-// as plugins/sqlite/cmd/sqlite-plugin/plugring-manifest.json.
-func TestFirstPartyPlugRingItemsIncludesSQLite(t *testing.T) {
-	items := FirstPartyPlugRingItems()
-
-	var sqlite *PlugRingItem
-	for i := range items {
-		if items[i].ID == "sqlite" {
-			sqlite = &items[i]
-		}
-	}
-	if sqlite == nil {
-		t.Fatal("sqlite is not in the first-party catalog")
-	}
-	if !sqlite.FirstParty {
-		t.Error("sqlite is not marked FirstParty")
-	}
-	if sqlite.Entrypoint != "sqlite-plugin" {
-		t.Errorf("entrypoint = %q, want sqlite-plugin", sqlite.Entrypoint)
-	}
-	if !strings.Contains(sqlite.URL, "{os}") || !strings.Contains(sqlite.URL, "{arch}") {
-		t.Errorf("url = %q, want per-platform {os}/{arch} placeholders", sqlite.URL)
-	}
-	if ok, reason := PlugRingItemRunsHere(*sqlite); !ok {
-		t.Errorf("sqlite is reported unrunnable: %s", reason)
-	}
-	if problem := PlugRingItemProblem(*sqlite); problem != "" {
-		t.Errorf("the first-party sqlite entry was rejected: %s", problem)
-	}
-}
-
 // TestFirstPartyBypassesTheCommunityPolicyThatWouldRejectIt is the point of
 // this whole file: the fields that make PlugRingItemProblem reject an
 // ordinary community entry -- a per-platform URL, an entrypoint that is not a
@@ -211,15 +182,14 @@ FirstParty: true
 // feeds the PlugRing dialog: unrelated community entries survive, and a
 // community entry that collides on id with a first-party one is shadowed by
 // the first-party entry rather than the other way around. The first-party
-// catalog has four entries today (cloudfox, android, ios, sqlite); most of
-// the assertions below count against len(FirstPartyPlugRingItems()) rather
-// than a hardcoded 4, so a future fifth entry does not silently break their
-// arithmetic -- this one pin, on the count itself, exists precisely so
-// adding or removing an entry is a deliberate, visible edit here too.
+// catalog has three entries today (cloudfox, android, ios); the assertions
+// below count against len(FirstPartyPlugRingItems()) rather than a hardcoded
+// 3, so a future fourth entry does not silently break this test's
+// arithmetic.
 func TestMergeFirstPartyPlugRingItemsAppendsAndDedupsByID(t *testing.T) {
 	firstPartyCount := len(FirstPartyPlugRingItems())
-	if firstPartyCount != 4 {
-		t.Fatalf("len(FirstPartyPlugRingItems()) = %d, want 4 (cloudfox, android, ios, sqlite) -- update this test's expectations alongside the catalog", firstPartyCount)
+	if firstPartyCount != 3 {
+		t.Fatalf("len(FirstPartyPlugRingItems()) = %d, want 3 (cloudfox, android, ios) -- update this test's expectations alongside the catalog", firstPartyCount)
 	}
 
 	community := []PlugRingItem{
@@ -283,5 +253,111 @@ func TestMergeFirstPartyPlugRingItemsAppendsAndDedupsByID(t *testing.T) {
 	})
 	if want := 1 + firstPartyCount; len(noCollision) != want {
 		t.Fatalf("len(noCollision) = %d, want %d", len(noCollision), want)
+	}
+}
+
+// TestFirstPartyArchivesAreNotTakenForF4 pins #1656. The updater of every f4
+// released before that fix took the first release asset whose name ends with
+// "-<os>-<arch>.tar.gz" (or .zip/.7z on Windows) for f4's own archive, and
+// GitHub lists assets by name: android-plugin-linux-amd64.tar.gz came first,
+// was installed in f4's place, and left f4 on its old build. Those updaters
+// cannot be fixed any more, so the first-party plugins are published under an
+// extension none of them looks for.
+func TestFirstPartyArchivesAreNotTakenForF4(t *testing.T) {
+	for _, entry := range FirstPartyPlugRingItems() {
+		if !strings.HasSuffix(entry.URL, "-{os}-{arch}.tgz") {
+			t.Errorf("%s: url = %q, want a .tgz archive per {os}-{arch}", entry.ID, entry.URL)
+		}
+	}
+}
+
+// TestFirstPartyVersionFollowsTheBuild pins unxed/f4#1761: a first-party
+// plugin is built with the f4 binary, so its version has to change with the
+// build. Otherwise an installed plugin never looks outdated and a fix inside
+// it reaches only the users who install it afterwards.
+func TestFirstPartyVersionFollowsTheBuild(t *testing.T) {
+	t.Cleanup(func() { SetFirstPartyBuildStamp("") })
+
+	versions := func() map[string]string {
+		got := map[string]string{}
+		for _, item := range FirstPartyPlugRingItems() {
+			got[item.ID] = item.Version
+		}
+		return got
+	}
+
+	SetFirstPartyBuildStamp("")
+	bare := versions()
+	for id, want := range map[string]string{
+		"cloudfox": cloudFoxPlugRingVersion,
+		"android":  androidPlugRingVersion,
+		"ios":      iosPlugRingVersion,
+	} {
+		if bare[id] != want {
+			t.Errorf("%s without a stamp: version = %q, want the manifest version %q", id, bare[id], want)
+		}
+	}
+
+	SetFirstPartyBuildStamp("cba20e7")
+	old := versions()
+	if want := androidPlugRingVersion + "+cba20e7"; old["android"] != want {
+		t.Errorf("android with a stamp: version = %q, want %q", old["android"], want)
+	}
+
+	SetFirstPartyBuildStamp("61ef7cc")
+	newer := versions()
+	for id := range bare {
+		if newer[id] == old[id] {
+			t.Errorf("%s: a new f4 build keeps the version %q, so an installed copy is never offered as an update", id, newer[id])
+		}
+	}
+}
+
+// TestFirstPartyVersionReachesTheMergedCatalog checks the list the dialog and
+// the update check really use, not just FirstPartyPlugRingItems.
+func TestFirstPartyVersionReachesTheMergedCatalog(t *testing.T) {
+	t.Cleanup(func() { SetFirstPartyBuildStamp("") })
+	SetFirstPartyBuildStamp("cba20e7")
+
+	var seen bool
+	for _, item := range MergeFirstPartyPlugRingItems(nil) {
+		if item.ID == "android" {
+			seen = true
+			if !strings.HasSuffix(item.Version, "+cba20e7") {
+				t.Errorf("android in the merged catalog: version = %q, want the build stamp", item.Version)
+			}
+		}
+	}
+	if !seen {
+		t.Fatal("android is not in the merged catalog")
+	}
+}
+
+func TestFetchPlugRingCatalogExcludesBundledPlugins(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("- id: hello\n  name: Hello\n  entrypoint: hello.lua\n  url: https://example.com/hello.lua\n"))
+	}))
+	defer server.Close()
+	previousURL := PlugRingCatalogURL
+	PlugRingCatalogURL = server.URL
+	t.Cleanup(func() { PlugRingCatalogURL = previousURL })
+	items, err := FetchPlugRingCatalog(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := make(map[string]bool)
+	for _, item := range items {
+		seen[item.ID] = true
+	}
+	if !seen["hello"] {
+		t.Error("community plugin is missing")
+	}
+	for _, id := range []string{"android", "ios", "cloudfox"} {
+		if seen[id] == BuiltinPlugRingItem(id) {
+			t.Errorf("catalog contains %s = %v, built in = %v", id, seen[id], BuiltinPlugRingItem(id))
+		}
+	}
+	if BuiltinPlugRingItem("hello") {
+		t.Error("community plugin is classified as built in")
 	}
 }

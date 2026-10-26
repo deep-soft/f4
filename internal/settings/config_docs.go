@@ -74,9 +74,26 @@ var configOptionExtraDocs = map[string]string{
 	"Interface.FallbackLanguage": "Language of the interface strings the interface language does not translate, tried before English.",
 	"Panel.ArchiveEnterExcludeMask": "Files Enter does not open as an archive even when their content is one, such as office documents and e-books, which are ZIP inside. " +
 		"A far2l file mask: \"|\" starts the exceptions to it.",
-	"Panel.DriveMenuOptions": "The drive menu options as a bit mask, one bit per option of Settings Center, Drive chooser. Bits:",
+	"Panel.ObserverEnterExcludeMask": "Files Enter does not open as an Observer container (an ISO image, for the one module f4 drives so far) even when their content is one. " +
+		"Ctrl+PgDn still opens them. A far2l file mask: \"|\" starts the exceptions to it. Empty by default.",
+	"Panel.QueueSmallOpsBypass": "1 lets an operation in the queue on at most 100 files and no folders, of at most 16 MB in all, start while a long one holds the same device, " +
+		"when none of its paths is or lies under a path of a running operation. 0 makes it wait its turn.",
+	"Panel.CopyThreads": "How many files a copy between two local disks works on at once, 1 to 16 (f4#1894). 1, the default, copies one file at a time, as always. " +
+		"The multi-threaded engine is being built in steps: until it is connected, values above 1 change nothing.",
+	"Panel.DriveMenuOptions": "The drive menu options as a bit mask, one bit per option of Settings Center, Drive chooser; the final bit hides the Links section so old settings keep showing it:",
 	"Panel.ConsoleOverlayUI": "The older form of the console style, read only while ConsoleMode is \"host\": 1 is the host console with f4's overlay, 0 without it. " +
 		"ConsoleMode now names the style itself: own, far or mc.",
+	"Panel.PluginDefaultHotkeysOff": "Hotkeys a plugin brings with it (Shift+F1 for Add to archive, say) that were removed with F4 and Del in the plugin menu, as a semicolon-separated list such as ShiftF1;ShiftF2. " +
+		"A key on the list no longer runs the plugin's command; delete it from the list to bring the default back.",
+	"Panel.DragOutModifier": "Start dragging files out of a panel into another application only while this key is held: ctrl, alt or shift. " +
+		"Empty, the default, starts a drag whenever the left button is dragged from a file, as before.",
+	"Panel.DragOutHoldMs": "Without DragOutModifier: how many milliseconds the left button must stay down on a file before moving the mouse starts dragging it out of the panel (the pointer changes at once). " +
+		"A quick drag keeps moving the cursor, as before, and still starts a drag once it leaves the panel's rows. 0 starts a drag on the first move; -1 only after leaving the rows. The default is 250.",
+	"Panel.DropOnFolder": "Where files dragged in from another application go when they are dropped over a folder and f4 could not highlight that folder while they were dragged " +
+		"(macOS and Wayland until gogpu reports a drag in progress, gogpu on Windows, 32-bit Windows, far2l). current, the default: into the folder the panel shows; " +
+		"folder: into the folder under the pointer; ask: ask which of the two. Where f4 can follow the drag (Windows, X11), the highlighted folder is where the files go.",
+	"Panel.PlayerKeyHints": "1 while the audio player (Ctrl+Shift+M) shows its keys under its buttons and in its bottom border. " +
+		"H in the player turns it on and off; 0, the default, shows only how to see them.",
 	"Panel.VimHotkeys": "Kept for older f4 versions and shared settings files: 1 while NavigationMode is vim. " +
 		"f4 reads it only when NavigationMode is missing.",
 	"System.AutoSaveSettings": "The older switch for automatic saving. f4 keeps it on while any of the four automatic saving options is on, " +
@@ -181,6 +198,10 @@ func configFieldVariants(base config.F4Config, field f4settings.Field) []config.
 		}
 	default:
 		values = []string{current + "x", ""}
+		if config.AnsiColorIndex(field.ID) >= 0 || config.TerminalColorKey(field.ID) {
+			// "x" is not a colour and an empty field is the default one.
+			values = []string{"#010203"}
+		}
 	}
 	var variants []config.F4Config
 	for _, value := range values {

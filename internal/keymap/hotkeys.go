@@ -67,7 +67,7 @@ func (hm *HotkeyManager) Generation() uint64 {
 
 // GetConditions returns the user-friendly names of all registered conditions.
 func GetConditions() []string {
-	return []string{"None", "SearchFirst", "EmptyCommandLine", "CommandLineNotEmpty", "EscToggle", "TerminalQuiet", "AltPanelVisible", "NoAltScreenApp", "NoTerminalApp"}
+	return []string{"None", "SearchFirst", "EmptyCommandLine", "CommandLineNotEmpty", "EscToggle", "TerminalQuiet", "AltPanelVisible", "AltPanelFocused", "NoAltScreenApp", "NoTerminalApp"}
 }
 
 // RegisterCondition adds a dynamic boolean check accessible by hotkey bindings.
@@ -233,13 +233,18 @@ func formatKeyTokenForUI(key string) string {
 	return key
 }
 
-// FormatKeyForUI converts a raw key string (like CtrlShiftF5) into a pretty UI string (Ctrl+Shift+F5).
+// FormatKeyForUI converts a raw key string (like CtrlShiftF5) into a pretty UI
+// string (Ctrl+Shift+F5). The Right Ctrl spelling of EventToHotkeyString
+// (RCtrl3, a numbered bookmark key) reads RCtrl+3.
 func FormatKeyForUI(key string) string {
 	if key == "" {
 		return ""
 	}
 	var parts []string
-	if strings.HasPrefix(key, "Ctrl") {
+	if strings.HasPrefix(key, "RCtrl") && len(key) > len("RCtrl") {
+		parts = append(parts, "RCtrl")
+		key = key[len("RCtrl"):]
+	} else if strings.HasPrefix(key, "Ctrl") {
 		parts = append(parts, "Ctrl")
 		key = key[4:]
 	}
@@ -278,7 +283,9 @@ func NativeShortcutsForAction(area string, action action.Action) []string {
 		if NativeShortcutOwnedByCurrentContext(action.Name, key) {
 			continue
 		}
-		if GlobalHotkeysMgr != nil {
+		// A key the frame takes before the hotkey table is not replaced by
+		// a binding on it (action.Action.NativeKeysFirst).
+		if GlobalHotkeysMgr != nil && !action.NativeKeysFirst {
 			bound := GlobalHotkeysMgr.GetAction(area, key)
 			if bound != "" && !strings.EqualFold(bound, action.Name) {
 				continue
@@ -310,6 +317,14 @@ func MenuShortcutsForAction(area, actionName string) string {
 		groups = append(groups, NativeShortcutsForAction(area, action))
 	}
 	return strings.Join(MergeShortcuts(groups...), ", ")
+}
+
+// NativeConditionTrue reports whether the condition of a native key holds in
+// area now. The framework's conditions name the terminal and hold in every
+// other area, so a key they guard is a plain key of the panels (a drive-menu
+// link's global hot key asks, f4#2171).
+func NativeConditionTrue(area, condition string) bool {
+	return nativeShortcutConditionTrue(area, condition)
 }
 
 func nativeShortcutConditionTrue(area, condition string) bool {
@@ -597,31 +612,59 @@ func (hm *HotkeyManager) Unbind(area, key string) {
 // defaults when a key has no binding. A key explicitly unbound ("None")
 // gets an empty label.
 func KeyBarLabelsForArea(area string, fallbacks *vtui.KeySet) *vtui.KeySet {
+	return KeyBarLabelsForAreaExcept(area, fallbacks, nil)
+}
+
+// KeyBarLabelsForAreaExcept is KeyBarLabelsForArea with a filter: a key
+// whose resolved action satisfies drop gets an empty label (not its
+// fallback), because the caller has made that binding stand down -- a
+// panel plugin hiding the file panel's File.* captions (f4#312) is the
+// reason this exists. A nil drop filters nothing.
+func KeyBarLabelsForAreaExcept(area string, fallbacks *vtui.KeySet, drop func(actionName string) bool) *vtui.KeySet {
 	var fbNormal, fbShift, fbAlt, fbCtrl vtui.KeyBarLabels
 	if fallbacks != nil {
 		fbNormal, fbShift, fbAlt, fbCtrl = fallbacks.Normal, fallbacks.Shift, fallbacks.Alt, fallbacks.Ctrl
 	}
-	resolve := func(prefix, keyNum, fb string) string {
+	// resolve returns both the label and whether the action bound to it is
+	// currently disabled (Action.Enabled returning false). A fallback label
+	// (no binding, or the binding names an action the registry does not
+	// know) is never disabled: dimming only applies to a real, resolved
+	// action, the same one whose hotkey RunAction is about to refuse.
+	resolve := func(prefix, keyNum, fb string) (string, bool) {
 		if hm := GlobalHotkeysMgr; hm != nil {
 			if actName := hm.GetAction(area, prefix+keyNum); actName != "" {
 				if strings.EqualFold(actName, "none") {
-					return ""
+					return "", false
+				}
+				if drop != nil && drop(actName) {
+					return "", false
 				}
 				if act, ok := LookupAction(actName); ok {
-					return action.PlainLabel(act.DisplayLabel())
+					label := act.DisplayLabel()
+					if act.KeyBarLabel != nil {
+						if dynamic := act.KeyBarLabel(); dynamic != "" {
+							label = dynamic
+						}
+					}
+					return action.PlainLabel(label), act.Enabled != nil && !act.Enabled()
 				}
 			}
 		}
-		return fb
+		return fb, false
 	}
 
 	set := &vtui.KeySet{}
 	for i := 0; i < 12; i++ {
 		keyNum := fmt.Sprintf("F%d", i+1)
-		set.Normal[i] = resolve("", keyNum, fbNormal[i])
-		set.Shift[i] = resolve("Shift", keyNum, fbShift[i])
-		set.Alt[i] = resolve("Alt", keyNum, fbAlt[i])
-		set.Ctrl[i] = resolve("Ctrl", keyNum, fbCtrl[i])
+		set.Normal[i], set.NormalDisabled[i] = resolve("", keyNum, fbNormal[i])
+		set.Shift[i], set.ShiftDisabled[i] = resolve("Shift", keyNum, fbShift[i])
+		set.Alt[i], set.AltDisabled[i] = resolve("Alt", keyNum, fbAlt[i])
+		set.Ctrl[i], set.CtrlDisabled[i] = resolve("Ctrl", keyNum, fbCtrl[i])
+		// Two modifiers held together get their own rows, filled from the
+		// bindings only: nothing falls back to a caption (f4#1704).
+		set.CtrlShift[i], set.CtrlShiftDisabled[i] = resolve("CtrlShift", keyNum, "")
+		set.AltShift[i], set.AltShiftDisabled[i] = resolve("AltShift", keyNum, "")
+		set.CtrlAlt[i], set.CtrlAltDisabled[i] = resolve("CtrlAlt", keyNum, "")
 	}
 	return set
 }
@@ -629,6 +672,14 @@ func KeyBarLabelsForArea(area string, fallbacks *vtui.KeySet) *vtui.KeySet {
 func IsPluginActionName(name string) bool {
 	name = strings.ToLower(strings.TrimSpace(name))
 	return strings.HasPrefix(name, "plugin.command.") || strings.HasPrefix(name, "plugin.legacy.")
+}
+
+// IsDriveMenuActionName identifies accelerators assigned to rows which are
+// local to the Alt+F1/Alt+F2 drive menu. They persist in the hotkeys file, but
+// the menu owns the printable key while it is open instead of dispatching it
+// as an application action.
+func IsDriveMenuActionName(name string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "drivemenu.")
 }
 
 // pluginReservedKeys are bare keys the panels and the plugin menu need for
@@ -775,6 +826,8 @@ func PluginCommandActionName(id string) string { return "Plugin.Command." + id }
 func LegacyPluginActionName(index int) string {
 	return "Plugin.Legacy." + strconv.Itoa(index)
 }
+
+func DriveMenuActionName(id string) string { return "DriveMenu." + id }
 
 func ConfiguredHotkeyAction(hm *HotkeyManager, area, key string) string {
 	if hm == nil {
