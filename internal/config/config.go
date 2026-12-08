@@ -476,6 +476,8 @@ type F4Config struct {
 	SeparateFileExtensions   bool
 	PanelScrollbarMode       PanelScrollbarMode
 	ShowPanelFileInfo        bool
+	SelectFolders            bool
+	SortNumeric              bool
 	SavePanelPaths           bool
 	DriveMenuOptions         uint32 // display/filter flags for the Alt+F1/Alt+F2 menu
 	InfoPanelBytes           bool   // Ctrl+L info panel: true = raw bytes, false = human (GiB/MiB…)
@@ -530,6 +532,7 @@ type F4Config struct {
 	NavigationMode           PanelNavigationMode
 	PanelAutoFilter          bool // a lone Alt press opens the panel autofilter (hides non-matching rows); Alt+letter stays the quick search
 	PanelStrictAutoFilter    bool // panel quick search/autofilter requires an exact match instead of tolerating one typo
+	PanelQuickSearchXLat     bool // a quick search/autofilter text that finds nothing is tried in the other keyboard layout, as far2l's XLat.EnableForFastFileFind
 	PanelGroupSmallMiB       int
 	PanelGroupMediumMiB      int
 	PanelGroupLargeMiB       int
@@ -641,7 +644,9 @@ type F4Config struct {
 	DialogAutoComplete  bool // drop-down while typing in fields that have history
 	// HistoryShowTimes controls the timestamp presentation in command, folder,
 	// and viewer/editor history dialogs: date+time, date, or hidden.
-	HistoryShowTimes             [HistoryTypeCount]int
+	HistoryShowTimes [HistoryTypeCount]int
+	// HistoryDisabledBuckets is the list of input-history IDs not read or saved.
+	HistoryDisabledBuckets       string
 	HistoryDirsPrefixLen         int // command-history directory prefix width
 	SlideShowDelay               int
 	ImageOverlay                 bool
@@ -666,6 +671,7 @@ type F4Config struct {
 	AutoSaveGUIWindow            bool
 	DefaultFileOpMode            int
 	QueueSmallOpsBypass          bool // small files in the queue need not wait for a long operation (f4#1894)
+	EditorReturnsToOriginPanel   bool // closing the editor or viewer returns to the panel it was opened from (f4#2247)
 	CopyThreads                  int  // files copied at once between local disks, 1..MaxCopyThreads; 1 is the single-file path (f4#1894)
 	FileOpPathDisplay            int
 	ClipboardImageFormat         string
@@ -763,6 +769,8 @@ var App = F4Config{
 	SeparateFileExtensions:   false,
 	PanelScrollbarMode:       PanelScrollbarMinimal,
 	ShowPanelFileInfo:        false,
+	SelectFolders:            false,
+	SortNumeric:              false,
 	SavePanelPaths:           true,
 	DriveMenuOptions:         DefaultDriveMenuOptions,
 	InfoPanelBytes:           false,
@@ -795,6 +803,7 @@ var App = F4Config{
 	NavigationMode:           NavigationClassic,
 	PanelAutoFilter:          false,
 	PanelStrictAutoFilter:    false,
+	PanelQuickSearchXLat:     true,
 	PanelGroupSmallMiB:       5,
 	PanelGroupMediumMiB:      10,
 	PanelGroupLargeMiB:       100,
@@ -882,6 +891,7 @@ var App = F4Config{
 	AutoSaveGUIWindow:               true,
 	DefaultFileOpMode:               0,
 	QueueSmallOpsBypass:             true,
+	EditorReturnsToOriginPanel:      false,
 	CopyThreads:                     1,
 	FileOpPathDisplay:               0,
 	ClipboardImageFormat:            "png",
@@ -960,6 +970,7 @@ func normalizeHighlighter(name string) string {
 // "nobody chose anything, so Radiola is the fallback", which is what lets a
 // first start pick a style that suits the console (see app.firstRunColorStyle).
 var colorStyleConfigured atomic.Bool
+var sortNumericConfigured atomic.Bool
 
 // ColorStyleConfigured reports whether the last LoadConfig found a ColorStyle
 // in a settings.ini. False means the value in App.ColorStyle is only the
@@ -968,10 +979,18 @@ func ColorStyleConfigured() bool {
 	return colorStyleConfigured.Load()
 }
 
+// SortNumericConfigured reports whether a settings.ini explicitly chose the
+// global numeric-sort preference. A saved false must take precedence over the
+// legacy per-panel values in session.ini.
+func SortNumericConfigured() bool {
+	return sortNumericConfigured.Load()
+}
+
 func LoadConfig() {
 	merged := loadSettingsIni()
 	parseConfigInto(&App, merged)
 	colorStyleConfigured.Store(merged.GetString("Interface", "ColorStyle", "") != "")
+	sortNumericConfigured.Store(merged.GetString("Panel", "SortNumeric", "\x00") != "\x00")
 	// What was read takes effect only here. parseConfigInto itself touches
 	// nothing outside the struct it fills, which is what lets f4:config work
 	// out defaults and try an edit without disturbing the running f4.
@@ -1057,6 +1076,8 @@ func parseConfigInto(cfg *F4Config, merged *ini.File) {
 		}
 	}
 	cfg.ShowPanelFileInfo = merged.GetString("Panel", "ShowPanelFileInfo", "0") == "1"
+	cfg.SelectFolders = merged.GetString("Panel", "SelectFolders", "0") == "1"
+	cfg.SortNumeric = merged.GetString("Panel", "SortNumeric", "0") == "1"
 	cfg.SavePanelPaths = merged.GetString("Panel", "SavePanelPaths", "1") == "1"
 	cfg.DriveMenuOptions = ParseDriveMenuOptions(merged.GetString("Panel", "DriveMenuOptions", ""))
 	cfg.InfoPanelBytes = merged.GetString("Panel", "InfoPanelBytes", "0") == "1"
@@ -1097,6 +1118,7 @@ func parseConfigInto(cfg *F4Config, merged *ini.File) {
 	}
 	cfg.PanelAutoFilter = merged.GetString("Panel", "PanelAutoFilter", "0") == "1"
 	cfg.PanelStrictAutoFilter = merged.GetString("Panel", "PanelStrictAutoFilter", "0") == "1"
+	cfg.PanelQuickSearchXLat = merged.GetString("Panel", "PanelQuickSearchXLat", "1") == "1"
 	cfg.PanelGroupSmallMiB = parseGroupLimit(merged.GetString("Panel", "PanelGroupSmallMiB", "5"))
 	cfg.PanelGroupMediumMiB = parseGroupLimit(merged.GetString("Panel", "PanelGroupMediumMiB", "10"))
 	cfg.PanelGroupLargeMiB = parseGroupLimit(merged.GetString("Panel", "PanelGroupLargeMiB", "100"))
@@ -1113,6 +1135,7 @@ func parseConfigInto(cfg *F4Config, merged *ini.File) {
 	}
 	_, _ = fmt.Sscanf(merged.GetString("Panel", "DefaultFileOpMode", "0"), "%d", &cfg.DefaultFileOpMode)
 	cfg.QueueSmallOpsBypass = merged.GetString("Panel", "QueueSmallOpsBypass", "1") != "0"
+	cfg.EditorReturnsToOriginPanel = merged.GetString("Panel", "EditorReturnsToOriginPanel", "0") == "1"
 	cfg.CopyThreads = 1
 	_, _ = fmt.Sscanf(merged.GetString("Panel", "CopyThreads", "1"), "%d", &cfg.CopyThreads)
 	cfg.CopyThreads = ClampCopyThreads(cfg.CopyThreads)
@@ -1279,6 +1302,7 @@ func parseConfigInto(cfg *F4Config, merged *ini.File) {
 	if configured := merged.GetString("History", "HistoryShowTimes", ""); configured != "" {
 		cfg.HistoryShowTimes = parseHistoryShowTimes(configured)
 	}
+	cfg.HistoryDisabledBuckets = merged.GetString("History", "DisabledBuckets", "")
 	cfg.HistoryDirsPrefixLen = 24
 	_, _ = fmt.Sscanf(merged.GetString("History", "DirsPrefixLen", "24"), "%d", &cfg.HistoryDirsPrefixLen)
 	if configured := merged.GetString("History", "HistoryDirsPrefixLen", ""); configured != "" {
@@ -1434,6 +1458,8 @@ func SerializeSettingsConfig(cfg F4Config) []byte {
 	fmt.Fprintf(&sb, "SeparateFileExtensions = %d\n", map[bool]int{true: 1, false: 0}[cfg.SeparateFileExtensions])
 	fmt.Fprintf(&sb, "PanelScrollbarMode = %s\n", cfg.PanelScrollbarMode.String())
 	fmt.Fprintf(&sb, "ShowPanelFileInfo = %d\n", map[bool]int{true: 1, false: 0}[cfg.ShowPanelFileInfo])
+	fmt.Fprintf(&sb, "SelectFolders = %d\n", map[bool]int{true: 1, false: 0}[cfg.SelectFolders])
+	fmt.Fprintf(&sb, "SortNumeric = %d\n", map[bool]int{true: 1, false: 0}[cfg.SortNumeric])
 	fmt.Fprintf(&sb, "SavePanelPaths = %d\n", map[bool]int{true: 1, false: 0}[cfg.SavePanelPaths])
 	fmt.Fprintf(&sb, "DriveMenuOptions = %d\n", cfg.DriveMenuOptions)
 	fmt.Fprintf(&sb, "InfoPanelBytes = %d\n", map[bool]int{true: 1, false: 0}[cfg.InfoPanelBytes])
@@ -1467,6 +1493,7 @@ func SerializeSettingsConfig(cfg F4Config) []byte {
 	fmt.Fprintf(&sb, "NavigationMode = %s\n", cfg.NavigationMode.String())
 	fmt.Fprintf(&sb, "PanelAutoFilter = %d\n", map[bool]int{true: 1, false: 0}[cfg.PanelAutoFilter])
 	fmt.Fprintf(&sb, "PanelStrictAutoFilter = %d\n", map[bool]int{true: 1, false: 0}[cfg.PanelStrictAutoFilter])
+	fmt.Fprintf(&sb, "PanelQuickSearchXLat = %d\n", map[bool]int{true: 1, false: 0}[cfg.PanelQuickSearchXLat])
 	fmt.Fprintf(&sb, "PanelGroupSmallMiB = %d\nPanelGroupMediumMiB = %d\nPanelGroupLargeMiB = %d\n", cfg.PanelGroupSmallMiB, cfg.PanelGroupMediumMiB, cfg.PanelGroupLargeMiB)
 	fmt.Fprintf(&sb, "SearchCommandStayFocused = %d\n", map[bool]int{true: 1, false: 0}[cfg.SearchCommandStayFocused])
 	// Keep the legacy key synchronized for older f4 versions and shared configs.
@@ -1476,6 +1503,7 @@ func SerializeSettingsConfig(cfg F4Config) []byte {
 	fmt.Fprintf(&sb, "ApplyCommandParallelism = %d\n", cfg.ApplyCommandParallelism)
 	fmt.Fprintf(&sb, "DefaultFileOpMode = %d\n", cfg.DefaultFileOpMode)
 	fmt.Fprintf(&sb, "QueueSmallOpsBypass = %d\n", map[bool]int{true: 1, false: 0}[cfg.QueueSmallOpsBypass])
+	fmt.Fprintf(&sb, "EditorReturnsToOriginPanel = %d\n", map[bool]int{true: 1, false: 0}[cfg.EditorReturnsToOriginPanel])
 	fmt.Fprintf(&sb, "CopyThreads = %d\n", cfg.CopyThreads)
 	fmt.Fprintf(&sb, "FileOpPathDisplay = %d\n", cfg.FileOpPathDisplay)
 	fmt.Fprintf(&sb, "CopyAccessRights = %d\n", cfg.CopyAccessRights)
@@ -1601,6 +1629,9 @@ func SerializeSettingsConfig(cfg F4Config) []byte {
 
 	sb.WriteString("\n[History]\n")
 	fmt.Fprintf(&sb, "ShowTimes = %d,%d,%d\n", cfg.HistoryShowTimes[0], cfg.HistoryShowTimes[1], cfg.HistoryShowTimes[2])
+	if cfg.HistoryDisabledBuckets != "" {
+		fmt.Fprintf(&sb, "DisabledBuckets = %s\n", cfg.HistoryDisabledBuckets)
+	}
 	fmt.Fprintf(&sb, "DirsPrefixLen = %d\n", cfg.HistoryDirsPrefixLen)
 	sb.WriteString("\n[Images]\n")
 	fmt.Fprintf(&sb, "SlideShowDelay = %d\n", cfg.SlideShowDelay)
@@ -2040,22 +2071,52 @@ func highlightIniHeader(text string) (header, rest string, ok bool) {
 	return text, "", false
 }
 
+// hasHighlightIniRules reports whether the file contains an active Highlight
+// section. The shipped examples are comments, so they do not count. Without a
+// working highlight section, the file is just an obsolete documentation file
+// and can be replaced by the current comment-only template (f4#912).
+func hasHighlightIniRules(text string) bool {
+	text = strings.TrimPrefix(text, "\xef\xbb\xbf")
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "[") || !strings.HasSuffix(line, "]") {
+			continue
+		}
+		section := line[1 : len(line)-1]
+		if section == "Highlight" || strings.HasPrefix(section, "Highlight_") {
+			return true
+		}
+	}
+	return false
+}
+
 // RefreshHighlightIniHeader rewrites the comments at the top of an existing
 // highlight.ini with those of the stock file, so that a file made by an older f4
-// describes the keys the current one reads (f4#912). Only the lines before the
-// first section are replaced; the rules stay as they are. It reports whether the
-// file was changed. A file with no section, or one it cannot write, is left alone.
+// describes the keys the current one reads (f4#912). A file with active
+// Highlight sections keeps all its user content and only has its header
+// replaced. A file without any active Highlight section is replaced by the
+// current comment-only template. It reports whether the file was changed.
 func RefreshHighlightIniHeader(path string) bool {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return false
 	}
 	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	newHeader, _, _ := highlightIniHeader(defaultHighlightIni)
+	if !hasHighlightIniRules(text) {
+		if text == defaultHighlightIni {
+			return false
+		}
+		// #nosec G703 -- path is the highlight.ini inside the profile directory, built by the caller.
+		if err := os.WriteFile(path, []byte(defaultHighlightIni), 0600); err != nil {
+			return false
+		}
+		return true
+	}
 	oldHeader, rest, ok := highlightIniHeader(text)
 	if !ok {
 		return false
 	}
-	newHeader, _, _ := highlightIniHeader(defaultHighlightIni)
 	if oldHeader == newHeader {
 		return false
 	}

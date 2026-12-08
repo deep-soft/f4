@@ -76,7 +76,7 @@ type keyInventoryEntry struct {
 // command-palette audit uses: package, then receiver and name.
 var keyInventoryAudit = map[string]keyInventoryEntry{
 	// The panels: everything the panels frame does with a key itself.
-	"panel.(*PanelsFrame).ProcessKey": {
+	"panel.(*PanelsFrame).processKey": {
 		areas: []string{"Shell", "Terminal"},
 		chords: append(keyInventoryBookmarkChords(),
 			"RCtrlVK_C0", "CtrlAltVK_C0", "VK_C0", "AltShiftF3", "CtrlAltC", "CtrlC",
@@ -96,7 +96,7 @@ var keyInventoryAudit = map[string]keyInventoryEntry{
 			"Plugin hotkeys and panel plugin keys are the plugins' own (plughost, vfs.PanelKeyProvider)",
 	},
 	"panel.(*PanelsFrame).VetoActionKey": {
-		nav: []string{"ADD", "DELETE", "E", "ESCAPE", "F2", "LEFT", "MULTIPLY", "RETURN", "RIGHT", "SUBTRACT"},
+		nav: []string{"F2", "LEFT", "RIGHT"},
 		rationale: "routes keys past the hotkey table to the frame while the quick search, an alternative panel or the command line " +
 			"owns them; what the keys do is audited where they are handled",
 	},
@@ -134,6 +134,14 @@ var keyInventoryAudit = map[string]keyInventoryEntry{
 		nav:       []string{"BACK", "DELETE"},
 		rationale: "plain Backspace and Delete edit a non-empty command line",
 	},
+	"panel.leavesCommandLineSelection": {
+		infrastructure: true, rationale: "tells a modifier pressed on its own, which must not drop the command-line selection, from a key that went past the line",
+	},
+	"panel.(*PanelsFrame).commandLineOwnsCopy": {
+		areas:     []string{"Shell"},
+		chords:    []string{"CtrlC"},
+		rationale: "Ctrl+C (Cmd+C on macOS) copies the command line's selected text ahead of the Shell actions bound to it",
+	},
 	"panel.(*PanelsFrame).commandLineOwnsSelection": {
 		areas:     []string{"Shell"},
 		chords:    []string{"CtrlShiftLeft", "CtrlShiftRight"},
@@ -161,6 +169,21 @@ var keyInventoryAudit = map[string]keyInventoryEntry{
 		nav:       []string{"BACK", "DOWN", "END", "HOME", "LEFT", "NEXT", "PRIOR", "RIGHT", "UP"},
 		rationale: "the file panel: Enter opens, Ins and Shift with a cursor key mark, the quick search's keys; the plain cursor keys move, Backspace erases the quick search",
 	},
+	"panel.(*FileSystemPanel).fastFindKeeps": {
+		nav: []string{"BACK", "DELETE", "DOWN", "E", "END", "ESCAPE", "F2", "HOME", "INSERT", "LEFT", "NEXT", "PRIOR", "RETURN", "RIGHT", "UP"},
+		rationale: "routes to an open quick search or autofilter the keys it keeps ahead of every other owner (#2186); " +
+			"what they do is audited in processKey",
+	},
+	"panel.(*FileSystemPanel).fastFindClosesOn": {
+		nav: []string{"CAPITAL", "CONTROL", "LCONTROL", "LMENU", "LSHIFT", "LWIN", "MENU", "NUMLOCK",
+			"RCONTROL", "RMENU", "RSHIFT", "RWIN", "SCROLL", "SHIFT"},
+		rationale: "any key an open quick search does not keep closes it, except a modifier key's own event",
+	},
+	"panel.isFastFindClearKey": {
+		areas:     []string{"Shell"},
+		chords:    []string{"CtrlY:FastFind"},
+		rationale: "Ctrl+Y erases the text of an open quick search or autofilter (Panel.FastFind.Clear)",
+	},
 	"panel.(*FileSystemPanel).groupNavigationTarget": {
 		nav:       []string{"DOWN", "END", "HOME", "LEFT", "NEXT", "PRIOR", "RIGHT", "UP"},
 		rationale: "where the cursor keys move to in a grouped panel",
@@ -177,6 +200,12 @@ var keyInventoryAudit = map[string]keyInventoryEntry{
 			"ShiftUp", "ShiftDown", "ShiftPgUp", "ShiftPgDn", "ShiftHome", "ShiftEnd"},
 		nav:       []string{"DOWN", "END", "HOME", "LEFT", "NEXT", "PRIOR", "RIGHT", "UP"},
 		rationale: "the quick view (Ctrl+Q) when focused (QuickView.*, Panel.AltPanelCopy)",
+	},
+	"viewer.(*ViewerView).ProcessKey": {
+		areas:     []string{"Shell"},
+		chords:    []string{"CtrlIns"},
+		nav:       []string{"DOWN", "END", "F8", "HOME", "NEXT", "PRIOR", "TAB", "UP"},
+		rationale: "Ctrl+Insert copies the selected text from the viewer",
 	},
 	"panel.(*TreePanel).processKey": {
 		areas:     []string{"Shell"},
@@ -300,15 +329,16 @@ var keyInventoryAudit = map[string]keyInventoryEntry{
 		rationale: "the key router: Ctrl+. records a macro (Macro.Record), held Ctrl+W repeats die at the exit question; " +
 			"a modifier key alone is never recorded",
 	},
-	"app.isPanelFastFindToggleKey": {
-		nav:       []string{"DELETE", "ESCAPE"},
-		rationale: "routes Esc and Del to an open quick search before the hotkey table",
-	},
 	"cmdline.(*CommandLine).ProcessKey": {
 		areas:     []string{"Shell"},
 		chords:    []string{"CtrlE", "CtrlX"},
 		nav:       []string{"BACK", "DELETE", "END", "HOME", "LEFT", "RIGHT"},
 		rationale: "the command line: Ctrl+E and Ctrl+X walk the history, the rest is editing",
+	},
+	"cmdline.isCtrlEnd": {
+		areas:     []string{"Shell"},
+		nav:       []string{"END"},
+		rationale: "Ctrl+End at the end of the command line completes it from the history (far2l K-79); plain End only moves the cursor",
 	},
 	"cmdline.isCtrlY": {
 		areas:     []string{"Shell"},
@@ -336,6 +366,9 @@ var keyInventoryAudit = map[string]keyInventoryEntry{
 	"keymap.win32UnicodeChar":          {infrastructure: true, rationale: "the character of a win32-input-mode keystroke"},
 	"panel.(*PanelsFrame).updateConsoleOverlayModifiers": {
 		infrastructure: true, rationale: "tracks the modifiers held over the console overlay",
+	},
+	"panel.(*PanelsFrame).userScreenKey": {
+		infrastructure: true, rationale: "tracks the Ctrl+Alt+Shift hold-to-peek gesture using physical modifier events",
 	},
 	"panel.(*PanelsFrame).consumeHostConsoleReply": {
 		infrastructure: true, rationale: "reads a reply of the host console, which arrives as keystrokes",
@@ -369,6 +402,9 @@ var keyInventoryAudit = map[string]keyInventoryEntry{
 	},
 	"app.init": {
 		infrastructure: true, rationale: "Editor.DeleteWordForward runs Ctrl+Del in the editor",
+	},
+	"terminal.far2lInputEvent": {
+		infrastructure: true, rationale: "encodes keyboard and mouse records for the far2l input-event protocol",
 	},
 	"terminal.(*TerminalView).rowHasText": {
 		infrastructure: true, rationale: "compares the character of a screen cell, not a key",
@@ -408,9 +444,10 @@ var keyInventoryVTUIAudit = map[string]keyInventoryEntry{
 	"vtui.(*Edit).ProcessKey": {
 		areas:  []string{"Shell"},
 		chords: []string{"CtrlA", "CtrlE", "CtrlX", "CtrlC", "CtrlIns", "CtrlV", "ShiftDel", "ShiftIns", "Enter"},
-		nav:    []string{"BACK", "DELETE", "DOWN", "END", "HOME", "INSERT", "LEFT", "RIGHT", "Char ' '", "Char '\\n'", "Char '\\r'"},
+		nav:    []string{"BACK", "DELETE", "DOWN", "END", "HOME", "INSERT", "LEFT", "RIGHT", "Char ' '", "Char '\\n'", "Char '\\r'", "K"},
 		rationale: "the input line under the command line; in the panels the hotkey table takes Ctrl+A, Ctrl+C, Ctrl+V and the clipboard keys before it. " +
-			"A space and the line breaks are characters of a paste or of typing",
+			"A space and the line breaks are characters of a paste or of typing. K is vtui's Far-style Ctrl+K (delete to the end of the line), " +
+			"which only works with Edit.FarKeys; f4 leaves that off, so the key stays a plain letter here",
 	},
 }
 

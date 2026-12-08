@@ -78,6 +78,8 @@ var configOptionExtraDocs = map[string]string{
 		"Ctrl+PgDn still opens them. A far2l file mask: \"|\" starts the exceptions to it. Empty by default.",
 	"Panel.QueueSmallOpsBypass": "1 lets an operation in the queue on at most 100 files and no folders, of at most 16 MB in all, start while a long one holds the same device, " +
 		"when none of its paths is or lies under a path of a running operation. 0 makes it wait its turn.",
+	"Panel.EditorReturnsToOriginPanel": "1 makes closing the editor or viewer return to the panel and workspace it was opened from, even if another panel or workspace was made active while it was open (f4#2247). " +
+		"0, the default and the way far2l and Far Manager behave, leaves the panel and workspace that were active last.",
 	"Panel.CopyThreads": "How many files a copy between two local disks works on at once, 1 to 16 (f4#1894). 1, the default, copies one file at a time, as always. " +
 		"The multi-threaded engine is being built in steps: until it is connected, values above 1 change nothing.",
 	"Panel.DriveMenuOptions": "The drive menu options as a bit mask, one bit per option of Settings Center, Drive chooser; the final bit hides the Links section so old settings keep showing it:",
@@ -115,6 +117,7 @@ var configOptionExtraDocs = map[string]string{
 	"Editor.MemoryMap": "Let the editor map a local file into memory instead of reading it in chunks. " +
 		"Off, every file takes the chunked path: the way out on a file system where mapping misbehaves.",
 	"History.ShowTimes":           "The timestamp column of three histories, one comma-separated value each: 0 date and time, 1 date, 2 none. Positions:",
+	"History.DisabledBuckets":     "Input-history bucket IDs that f4 does not load or save, separated by commas. Existing entries remain on disk.",
 	"Images.SlideShowDelay":       "Seconds between pictures in the slide show of the image viewer (Ctrl+S). A value below 1 means 5.",
 	"Images.ExternalTimeout":      "Seconds an external converter (magick, convert or ffmpeg) may take to decode a picture. A value below 1 means 20.",
 	"Images.DecoderPriority":      "Priorities of the image decoders, overriding the built-in ones: name:number pairs separated by commas, semicolons or vertical bars. Empty keeps the built-in order.",
@@ -157,8 +160,8 @@ func deriveConfigOptionFields(base config.F4Config, fields []f4settings.Field) m
 		for _, variant := range configFieldVariants(base, field) {
 			for _, option := range config.Options(variant) {
 				name := option.Section + "." + option.Key
-				old, ok := before[name]
-				if !ok || old == option.Value || seen[name] {
+				old := before[name]
+				if old == option.Value || seen[name] {
 					continue
 				}
 				seen[name] = true

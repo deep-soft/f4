@@ -23,6 +23,7 @@ func themeCenter(t *testing.T) (*settingsCenter, *settingsSession) {
 
 func themeCombo(t *testing.T, c *settingsCenter) *vtui.ComboBox {
 	t.Helper()
+	c.selectCategory("terminal")
 	for _, r := range c.page.rows {
 		if r.field.ID == terminalThemeID {
 			combo, ok := r.control.(*vtui.ComboBox)
@@ -38,6 +39,7 @@ func themeCombo(t *testing.T, c *settingsCenter) *vtui.ComboBox {
 
 func colourEdit(t *testing.T, c *settingsCenter, id string) *settingsEdit {
 	t.Helper()
+	c.selectCategory("terminal")
 	for _, r := range c.page.rows {
 		if r.field.ID == id {
 			return r.control.(*settingsEdit)

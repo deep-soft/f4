@@ -1,3 +1,5 @@
+SettingsCenter.SelectFolders.Description=* ღილაკით მონიშვნის შებრუნებისას საქაღალდეებიც ჩართეთ. მშობელი საქაღალდის .. ჩანაწერი არასოდეს მოინიშნება.
+SettingsCenter.SelectFolders.Label=საქაღალდეების არჩევა
 [Language]
 Name=ქართული
 Code=ka
@@ -1132,6 +1134,8 @@ SettingsCenter.NavigationMode.Label=პანელის ნავიგაც�
 SettingsCenter.Next=შემდეგი დამთხვევა
 SettingsCenter.PanelAutoFilter.Description=პანელში მხოლოდ Alt-ის დაჭერა და აშვება ხსნის ფილტრს, რომელიც მალავს აკრეფილ ტექსტთან შეუსაბამო სტრიქონებს; Alt+ასო კვლავ სწრაფი ძიებაა. ფილტრს ხურავს ხელახალი Alt, Esc ან Enter, ტექსტის წაშლა — არა. Ctrl+Alt+F-იც ხსნის და ხურავს ფილტრს, გამორთული პარამეტრის დროსაც და ტერმინალებშიც, რომლებიც ცალკე Alt-ს არ აცნობებენ.
 SettingsCenter.PanelAutoFilter.Label=ავტოფილტრი ცალკე Alt-ზე დაჭერით
+SettingsCenter.PanelQuickSearchXLat.Description=თუ სწრაფ ძიებაში ან ავტოფილტრში აკრეფილი ვერცერთ სახელს ვერ პოულობს, ის სიმბოლო-სიმბოლო მოწმდება კლავიატურის სხვა განლაგებით, როგორც far2l-ში, ასე რომ ძიება განლაგების შეცვლის შემდეგაც გრძელდება. ველში რჩება ის, რაც აკრიფეთ. მოქმედებს მკაცრი სწრაფი ძიების დროსაც.
+SettingsCenter.PanelQuickSearchXLat.Label=სწრაფი ძიება სხვა განლაგებით
 SettingsCenter.PanelScrollbarMode.Description=დამალეთ გადახვევის ზოლი, აჩვენეთ მინიმალური, ან აჩვენეთ სრული გადახვევის ზოლი ისრებით.
 SettingsCenter.PanelScrollbarMode.Label=პანელის გადახვევის ზოლი
 SettingsCenter.PanelStrictAutoFilter.Description=მოითხოვს ზუსტ დამთხვევას პანელში გაფილტვრისას ან სახელზე გადასვლისას ერთი შეცდომის დაშვების ნაცვლად. ნაგულისხმევად გამორთულია: მოკლე მოთხოვნები, როგორიცაა "tes", ემთხვევა ასევე "destroy"-საც.
@@ -2330,3 +2334,5 @@ SettingsCenter.Text.494ca78f7374e46fb2de9ad9f2dbd4aaae89b50b2ca044177a1566a59e06
 SettingsCenter.Text.68a3a5c37c14fdf7456be5f885c24326c82ad174e2d2bedbc2e170af6c8b5fca=ტერმინალის ნაგულისხმევი ფერები
 SettingsCenter.Text.2992700d1e314e8faffef85f0038f19aa57bfa63fa16f768c21d64742288d764=16 ANSI ფერს უბრუნებს ნაგულისხმევ მნიშვნელობებს და ასუფთავებს ტერმინალის საკუთარი ფერების ველებს, რომ მათ თემის ფერები აიღონ. Apply ინახავს ცვლილებას, Cancel აუქმებს.
 SettingsCenter.Text.33eda3510e877f36f141cc98c94203e4a3cde63f294d2215bf6d463a4f2be7ae=შეიყვანეთ ფერი #RRGGBB სახით ან ნაგულისხმევისთვის დატოვეთ ველი ცარიელი
+SettingsCenter.SortNumeric.Label=რიცხვითი დალაგება
+SettingsCenter.SortNumeric.Description=ორივე პანელში ციფრების ჯგუფები მათი რიცხვითი მნიშვნელობით შეადარეთ.

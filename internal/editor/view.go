@@ -827,11 +827,16 @@ func (ev *EditorView) invalidateStates(fromLine int) {
 	}
 }
 
-// lineTextForHighlight returns one logical line as the highlighters see it:
-// the terminator included, and a long binary line cut short so no parser is
-// ever handed a megabyte. Not ok means the text is not available yet — the
-// piece table is still loading it — and the caller should leave the line plain
-// and come back on the next frame.
+// lineTextForHighlight returns one logical line as Colorer sees it: without
+// its line break, and a long binary line cut short so no parser is ever handed
+// a megabyte. Not ok means the text is not available yet — the piece table is
+// still loading it — and the caller should leave the line plain and come back
+// on the next frame.
+//
+// The line break stays off because Far hands FarColorer a line through
+// ECTL_GETSTRING, which has none, and the schemes are written for that: a
+// comment to the end of the line is ".*$", which does not match across a line
+// break. With it on, batch's REM and lisp's ";" were not comments (#2393).
 func (ev *EditorView) lineTextForHighlight(idx int) (string, bool) {
 	if idx < 0 || idx >= ev.Li.LineCount() {
 		return "", false
@@ -851,7 +856,19 @@ func (ev *EditorView) lineTextForHighlight(idx int) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	return string(data), true
+	return string(trimLineBreak(data)), true
+}
+
+// trimLineBreak drops the "\n" or "\r\n" a logical line ends with. A lone
+// "\r" is not a line break here: the line index splits on "\n" only.
+func trimLineBreak(data []byte) []byte {
+	if n := len(data); n > 0 && data[n-1] == '\n' {
+		data = data[:n-1]
+		if n := len(data); n > 0 && data[n-1] == '\r' {
+			data = data[:n-1]
+		}
+	}
+	return data
 }
 
 // Background highlighting runs in slices on the UI thread: highlighters are
@@ -1849,7 +1866,11 @@ func (ev *EditorView) DisplayObject(scr *vtui.ScreenBuf) {
 			var err error
 			ev.renderBytes, err = ev.Pt.AppendRange(ev.renderBytes, frag.ByteOffsetStart, frag.ByteOffsetEnd-frag.ByteOffsetStart)
 
-			fragRuneCount := len([]rune(string(ev.renderBytes)))
+			remainingSyntax := len(lineSyntax) - runesProcessedInLine
+			if remainingSyntax < 0 {
+				remainingSyntax = 0
+			}
+			fragRuneCount := editorFragmentRuneCount(ev.renderBytes, fIdx+1 < len(frags), remainingSyntax)
 
 			if err == piecetable.ErrLoading {
 				scr.Write(ev.X1-ev.ScrollLeft, currY, vtui.StringToCharInfo(" [ Loading... ] ", bgAttr))
@@ -2083,6 +2104,15 @@ func (ev *EditorView) VetoActionKey(e *vtinput.InputEvent) bool {
 // away even when it moved nothing: Up at the top of a file left the user at the
 // top of the file, which is precisely where they did not want to be.
 func (ev *EditorView) ProcessKey(e *vtinput.InputEvent) bool {
+	// Paste characters only extend pasteBuffer; the document, cursor and
+	// markdown state are updated once, when the paste-end event arrives. Keep
+	// the per-character path out of the regular key wrapper so a large paste
+	// does not schedule markdown work or run frame diagnostics for every rune.
+	if ev.pasting && e.Type == vtinput.KeyEventType && e.KeyDown {
+		ev.collectPasteKey(e)
+		return true
+	}
+
 	defer stallwatch.Frame("editor.ProcessKey")()
 	defer ev.scheduleMarkdownSplit()
 	if ev.TargetLine == -1 {
@@ -3026,6 +3056,18 @@ func editorRenderColumns(text string) int {
 
 func (ev *EditorView) fillCells(target []vtui.CharInfo, data []byte, defaultAttr, selAttr uint64, offset int, SelActive bool, selMin, selMax int, syntax []uint64, startVisualCol int, isCrossRow bool, crossVCol int, horzCrossAttr, vertCrossAttr uint64, visualRow int) []vtui.CharInfo {
 	return ev.fillCellsWithLinks(target, data, defaultAttr, selAttr, offset, SelActive, selMin, selMax, syntax, nil, startVisualCol, 0, isCrossRow, crossVCol, horzCrossAttr, vertCrossAttr, visualRow)
+}
+
+// editorFragmentRuneCount aligns syntax attributes across wrapped fragments.
+// For the final fragment, remainingSyntax is already the correct count, so an
+// unwrapped logical line does not need another scan of a potentially huge line.
+func editorFragmentRuneCount(data []byte, hasFollowingFragment bool, remainingSyntax int) int {
+	if !hasFollowingFragment {
+		// The last fragment must consume the remaining syntax attributes too;
+		// using their count avoids scanning a potentially huge unwrapped line.
+		return remainingSyntax
+	}
+	return utf8.RuneCount(data)
 }
 
 // maxVisualCol is the column past which the caller will not show anything, so
@@ -6431,7 +6473,7 @@ func (ev *EditorView) DeleteSpacersForward() {
 func (ev *EditorView) CopySelection() {
 	if ev.RectSelActive {
 		GlobalLastClipboardWasRectangular = true
-		terminal.SetF4Clipboard(ev.rectSelectionText())
+		terminal.SetClipboardAsync(ev.rectSelectionText())
 		return
 	}
 
@@ -6441,7 +6483,7 @@ func (ev *EditorView) CopySelection() {
 		data, _ := ev.Pt.GetRange(min, max-min)
 		if data != nil {
 			text := string(data)
-			terminal.SetF4Clipboard(text)
+			terminal.SetClipboardAsync(text)
 			vtui.DebugLog("EDITOR: Copied %d bytes to clipboard", max-min)
 		}
 	}

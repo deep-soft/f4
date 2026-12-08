@@ -675,6 +675,7 @@ func init() {
 		Description: "Clone the current panels into a new workspace",
 		DescKey:     "Action.Workspace.Fork.Desc",
 		DefaultKeys: []string{"CtrlF11"},
+		MenuPath:    "Windows",
 		Handler:     actionWorkspaceNew,
 	})
 	registerAction(action.Action{
@@ -738,6 +739,7 @@ func init() {
 		Description: "Show all workspaces",
 		DescKey:     "Action.Workspace.List.Desc",
 		NativeKeys:  []string{"F12:FrameworkNoTerminalApp"},
+		MenuPath:    "Windows",
 		Handler:     actionWorkspaceList,
 	})
 	registerAction(action.Action{
@@ -794,7 +796,7 @@ func init() {
 		LabelKey:    "Action.File.ViewHex",
 		Description: "Open the selected file with its AltView association, or in the hex viewer",
 		DescKey:     "Action.File.ViewHex.Desc",
-		DefaultKeys: []string{"AltF3"},
+		DefaultKeys: []string{"AltF3", "CtrlShiftF3"},
 		Enabled:     cursorEntryEnabled,
 		Handler:     withPF(func(pf *panel.PanelsFrame) { actionViewFileHex(pf) }),
 	})
@@ -1265,6 +1267,21 @@ func init() {
 		}),
 	})
 	registerAction(action.Action{
+		Name:        "Panel.InvertSelectionAll",
+		Area:        "Shell",
+		Label:       "Invert Selection (Files and Folders)",
+		LabelKey:    "Action.Panel.InvertSelectionAll",
+		Description: "Invert files and folders regardless of the Select folders setting",
+		DescKey:     "Action.Panel.InvertSelectionAll.Desc",
+		DefaultKeys: []string{"CtrlMultiply"},
+		MenuPath:    "Files",
+		Handler: withPF(func(pf *panel.PanelsFrame) {
+			if fsp := pf.GetActivePanel(); fsp != nil {
+				fsp.InvertSelection()
+			}
+		}),
+	})
+	registerAction(action.Action{
 		Name:        "Panel.RestoreSelection",
 		Area:        "Shell",
 		Label:       "Restore Selection",
@@ -1478,7 +1495,7 @@ func init() {
 		Description: "Show plugin commands menu",
 		DescKey:     "Action.Panel.PluginMenu.Desc",
 		DefaultKeys: []string{"F11"},
-		MenuPath:    "Commands",
+		MenuPath:    "Plugins",
 		Handler:     withPF(func(pf *panel.PanelsFrame) { pf.ShowPluginMenu() }),
 	})
 	registerAction(action.Action{
@@ -1489,7 +1506,7 @@ func init() {
 		Description: "Open the temporary panel or switch its saved list",
 		DescKey:     "Action.Panel.TempPanel.Desc",
 		DefaultKeys: []string{"AltShiftF12"},
-		MenuPath:    "Commands",
+		MenuPath:    "Windows",
 		Handler:     withPF(func(pf *panel.PanelsFrame) { panel.ActionOpenTempPanel(pf) }),
 	})
 	registerAction(action.Action{
@@ -1955,23 +1972,6 @@ func init() {
 			return fsp != nil && fsp.UseSortGroups
 		},
 		Handler: withPF(func(pf *panel.PanelsFrame) { vtui.FrameManager.EmitCommand(appcmd.CmSortGroups, nil) }),
-	})
-	registerAction(action.Action{
-		Name:        "Panel.SortNumeric",
-		Area:        "Shell",
-		Label:       "Numeric Sort",
-		LabelKey:    "Menu.SortNumeric",
-		Description: "Sort names by treating digit runs as numbers",
-		DescKey:     "Action.Panel.SortNumeric.Desc",
-		Checked: func() bool {
-			pf := panel.FindPanelsFrameAnyScreen()
-			if pf == nil {
-				return false
-			}
-			fsp := pf.GetActivePanel()
-			return fsp != nil && fsp.SortNumeric
-		},
-		Handler: withPF(func(pf *panel.PanelsFrame) { vtui.FrameManager.EmitCommand(appcmd.CmSortNumeric, nil) }),
 	})
 	registerAction(action.Action{
 		Name:        "Panel.SortSelectedFirst",
@@ -2895,6 +2895,18 @@ func init() {
 		DefaultKeys:  []string{"CtrlEnter:NoTerminalApp", "CtrlJ:NoTerminalApp"},
 		DefaultAreas: []string{"Terminal"},
 		Handler: withPF(func(pf *panel.PanelsFrame) {
+			if fsp := pf.GetActivePanel(); fsp != nil {
+				// A registry panel has no file name to insert: Ctrl+J shows
+				// the key under the cursor in Regedit instead (f4#242). A
+				// value has no window of its own there, so the editor lands
+				// on the key that holds it.
+				if opener, ok := fsp.Vfs.(interface{ OpenInRegeditAt(string) error }); ok {
+					if err := opener.OpenInRegeditAt(panel.CurrentPanelEntryPath(fsp)); err != nil {
+						vtui.ShowMessage(" Error ", err.Error(), []string{"&Ok"})
+					}
+					return
+				}
+			}
 			pf.InsertSelectedFileName()
 		}),
 	})
@@ -3948,6 +3960,34 @@ func init() {
 		MenuPath:    "View",
 		Checked:     viewerState(func(vv *viewer.ViewerView) bool { return vv.WrapMode }),
 		Handler:     withViewer(func(vv *viewer.ViewerView) { vv.WrapMode = !vv.WrapMode }),
+	})
+	registerAction(action.Action{
+		Name:        "Viewer.ScrollLeft",
+		Area:        "Viewer",
+		Label:       "Scroll left",
+		LabelKey:    "Action.Viewer.ScrollLeft",
+		Description: "Scroll text to the left when word wrap is disabled",
+		DescKey:     "Action.Viewer.ScrollLeft.Desc",
+		DefaultKeys: []string{"Left"},
+		MenuPath:    "View",
+		Enabled: viewerState(func(vv *viewer.ViewerView) bool {
+			return !vv.WrapMode && !vv.HexMode && !vv.DecodeMode
+		}),
+		Handler: withViewer(func(vv *viewer.ViewerView) { vv.ScrollHorizontal(-1, false) }),
+	})
+	registerAction(action.Action{
+		Name:        "Viewer.ScrollRight",
+		Area:        "Viewer",
+		Label:       "Scroll right",
+		LabelKey:    "Action.Viewer.ScrollRight",
+		Description: "Scroll text to the right when word wrap is disabled",
+		DescKey:     "Action.Viewer.ScrollRight.Desc",
+		DefaultKeys: []string{"Right"},
+		MenuPath:    "View",
+		Enabled: viewerState(func(vv *viewer.ViewerView) bool {
+			return !vv.WrapMode && !vv.HexMode && !vv.DecodeMode
+		}),
+		Handler: withViewer(func(vv *viewer.ViewerView) { vv.ScrollHorizontal(1, false) }),
 	})
 	registerAction(action.Action{
 		Name:        "Viewer.HexMode",

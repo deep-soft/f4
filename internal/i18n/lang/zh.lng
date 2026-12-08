@@ -1,3 +1,5 @@
+SettingsCenter.SelectFolders.Description=使用 * 反转选择时同时包含文件夹。父目录 .. 条目始终不会被选中。
+SettingsCenter.SelectFolders.Label=选择文件夹
 [Language]
 Name=中文
 Code=zh
@@ -1053,6 +1055,8 @@ SettingsCenter.NavigationMode.Label=面板导航
 SettingsCenter.Next=下一个匹配项
 SettingsCenter.PanelAutoFilter.Description=在面板中单独按下并松开 Alt 会打开一个筛选框，隐藏与输入内容不匹配的行；Alt+字母仍是快速搜索。再次按 Alt、Esc 或 Enter 关闭筛选，删除文字不会关闭。Ctrl+Alt+F 也能打开和关闭筛选，即使此选项关闭，或终端不报告单独的 Alt 也可以。
 SettingsCenter.PanelAutoFilter.Label=单独按 Alt 打开自动筛选
+SettingsCenter.PanelQuickSearchXLat.Description=当在快速搜索或自动筛选中输入的内容找不到任何名称时，像 far2l 一样逐个字符改用另一键盘布局尝试，这样切换布局后搜索仍能继续。输入框中保留您输入的内容。启用严格快速搜索时同样适用。
+SettingsCenter.PanelQuickSearchXLat.Label=在另一键盘布局中快速搜索
 SettingsCenter.PanelScrollbarMode.Description=隐藏滚动 ⁇ ,显示最小的 ⁇ ,或用箭头显示完整的滚动 ⁇ .
 SettingsCenter.PanelScrollbarMode.Label=面板滚动 ⁇
 SettingsCenter.PanelStrictAutoFilter.Description=在面板中筛选或跳转到名称时要求精确匹配，而不是容忍一个拼写错误。默认关闭：像 "tes" 这样的短查询也会匹配 "destroy"。
@@ -2251,3 +2255,5 @@ SettingsCenter.Text.494ca78f7374e46fb2de9ad9f2dbd4aaae89b50b2ca044177a1566a59e06
 SettingsCenter.Text.68a3a5c37c14fdf7456be5f885c24326c82ad174e2d2bedbc2e170af6c8b5fca=终端默认颜色
 SettingsCenter.Text.2992700d1e314e8faffef85f0038f19aa57bfa63fa16f768c21d64742288d764=将 16 种 ANSI 颜色恢复为默认值，并清空终端自身颜色的字段，使其采用主题的颜色。Apply 保留更改，Cancel 放弃更改。
 SettingsCenter.Text.33eda3510e877f36f141cc98c94203e4a3cde63f294d2215bf6d463a4f2be7ae=请以 #RRGGBB 输入颜色，或留空以使用默认颜色
+SettingsCenter.SortNumeric.Label=按数值排序
+SettingsCenter.SortNumeric.Description=在两个面板中按数字串的数值进行比较。

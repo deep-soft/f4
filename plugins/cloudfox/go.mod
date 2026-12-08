@@ -16,7 +16,7 @@ require (
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/unxed/f4 v0.0.0
 	github.com/unxed/vtinput v0.1.12
-	github.com/unxed/vtui v0.1.422
+	github.com/unxed/vtui v0.1.440
 	github.com/vmihailenco/msgpack/v5 v5.4.1 // indirect
 	github.com/zalando/go-keyring v0.2.8
 	golang.org/x/crypto v0.57.0
@@ -56,7 +56,7 @@ require (
 	github.com/emmansun/base64 v0.9.0 // indirect
 	github.com/felixge/httpsnoop v1.0.4 // indirect
 	github.com/fogleman/gg v1.3.0 // indirect
-	github.com/go-logr/logr v1.4.3 // indirect
+	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/go-webgpu/goffi v0.6.3 // indirect
 	github.com/go-webgpu/webgpu v0.5.5 // indirect
@@ -92,9 +92,10 @@ require (
 	github.com/zzl/go-win32api/v2 v2.1.0 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.61.0 // indirect
-	go.opentelemetry.io/otel v1.44.0 // indirect
-	go.opentelemetry.io/otel/metric v1.44.0 // indirect
-	go.opentelemetry.io/otel/trace v1.44.0 // indirect
+	go.opentelemetry.io/otel v1.47.0 // indirect
+	go.opentelemetry.io/otel/log v1.47.0 // indirect
+	go.opentelemetry.io/otel/metric v1.47.0 // indirect
+	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	golang.design/x/clipboard v0.7.0 // indirect
 	golang.org/x/exp/shiny v0.0.0-20260727155853-b88d891fe743 // indirect
 	golang.org/x/image v0.45.0 // indirect
@@ -120,12 +121,10 @@ replace github.com/ebitengine/hideconsole => ../../internal/hideconsole
 
 replace github.com/go-webgpu/goffi => github.com/unxed/goffi v0.1.11
 
-// gogpu with the drag callbacks vtui calls (#2049, see ../../go.mod).
-replace github.com/gogpu/gogpu => github.com/unxed/gogpu v0.53.1-drag.1-altgr.1
+// gogpu with drag callbacks and the macOS display-scale fix (see ../../go.mod).
+replace github.com/gogpu/gogpu => github.com/unxed/gogpu v0.53.1-drag.1-altgr.2
 
-// vtui and gg with the f4 --gui memory and idle CPU fixes (see ../../go.mod).
-replace github.com/unxed/vtui => github.com/sogonov/vtui v0.1.423-memcpu.1
-
+// gg with the f4 --gui memory fixes (see ../../go.mod).
 replace github.com/gogpu/gg => github.com/sogonov/gg v0.52.6-memory.1
 
 replace github.com/neurlang/wayland => github.com/unxed/wayland v0.4.5-0.20260924170549-04f3e691fadc

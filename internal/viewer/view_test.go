@@ -155,6 +155,42 @@ func TestViewerRenderHighlightsCurrentSearchResult(t *testing.T) {
 	}
 }
 
+func TestViewerHorizontalScrollShowsTextBeyondViewport(t *testing.T) {
+	backend := &ViewerBackend{
+		File:      &vfs.MemoryReadAtCloser{Data: []byte("abcdefghij")},
+		size:      int64(len("abcdefghij")),
+		cacheData: []byte("abcdefghij"),
+	}
+	defer func() { _ = backend.Close() }()
+
+	vv := &ViewerView{Backend: backend, WrapMode: false}
+	vv.SetPosition(0, 0, 4, 2)
+	vv.SetVisible(true)
+	vv.ScrollHorizontal(3, false)
+
+	scr := vtui.NewSilentScreenBuf()
+	scr.AllocBuf(5, 3)
+	vv.DisplayObject(scr)
+	if got := string([]rune{testutil.Rune(scr.GetCell(0, 1).Char), testutil.Rune(scr.GetCell(1, 1).Char)}); got != "de" {
+		t.Fatalf("visible text after horizontal scroll = %q, want \"de\"", got)
+	}
+}
+
+func TestViewerShiftWheelScrollsHorizontallyWithoutWrap(t *testing.T) {
+	vv := &ViewerView{WrapMode: false}
+	event := &vtinput.InputEvent{
+		Type:            vtinput.MouseEventType,
+		WheelDirection:  -1,
+		ControlKeyState: vtinput.ShiftPressed,
+	}
+	if !vv.ProcessMouse(event) {
+		t.Fatal("shift+wheel was not handled")
+	}
+	if vv.LeftColumn == 0 {
+		t.Fatal("shift+wheel did not scroll horizontally")
+	}
+}
+
 func (f *largeBinaryFile) Size() int64 { return f.size }
 func (*largeBinaryFile) Close() error  { return nil }
 func (f *largeBinaryFile) Read(ctx context.Context, p []byte) (int, error) {
@@ -395,14 +431,21 @@ func TestViewerView_EndJumpReadsOnlyTailOfLargeFile(t *testing.T) {
 				t.Fatalf("End jump made %d whole-file line-index calls", indexer.calls)
 			}
 			ranges := File.ranges()
-			if len(ranges) != 1 {
-				t.Fatalf("End jump made %d range reads, want one: %+v", len(ranges), ranges)
+			if len(ranges) == 0 || len(ranges) > 2 {
+				t.Fatalf("End jump made %d range reads, want a tail read and at most one EOF probe: %+v", len(ranges), ranges)
 			}
-			if ranges[0].length > 256*1024 {
-				t.Fatalf("End jump read %d bytes, want at most one 256 KiB window", ranges[0].length)
+			var totalRead int
+			for _, r := range ranges {
+				totalRead += r.length
+				if r.length > 256*1024 {
+					t.Fatalf("End jump read %d bytes, want at most one 256 KiB window per read", r.length)
+				}
+				if r.offset < fileSize-256*1024 {
+					t.Fatalf("End jump read from offset %d, want only the file tail", r.offset)
+				}
 			}
-			if ranges[0].offset < fileSize-256*1024 {
-				t.Fatalf("End jump read from offset %d, want only the file tail", ranges[0].offset)
+			if totalRead > 256*1024+1 {
+				t.Fatalf("End jump read %d bytes, want at most one 256 KiB tail window and one EOF probe", totalRead)
 			}
 			if vv.TopOffset < fileSize-256*1024 {
 				t.Fatalf("End jump landed at %d, outside the final cache window", vv.TopOffset)

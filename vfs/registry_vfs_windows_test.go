@@ -76,6 +76,51 @@ func TestRegistryVFSPathRoundTrip(t *testing.T) {
 	}
 }
 
+// TestRegeditTargetUsesTheSelectedEntry checks which key Regedit is sent to
+// for a path the panel can show: a key goes as it is, a value sends the editor
+// to the key that holds it and names the value to select there, and the root,
+// which is not a key, is rejected.
+func TestRegeditTargetUsesTheSelectedEntry(t *testing.T) {
+	v := NewRegistryVFS()
+	key, keyPath, keyURI := newRegistryVFSTestKey(t)
+	if err := key.SetStringValue("Value", "data"); err != nil {
+		t.Fatalf("SetStringValue: %v", err)
+	}
+	want := `HKEY_CURRENT_USER\` + keyPath
+
+	got, value, err := v.regeditTarget(keyURI)
+	if err != nil || got != want || value != "" {
+		t.Fatalf("regeditTarget(key) = %q, %q, %v; want %q, \"\", nil", got, value, err, want)
+	}
+	got, value, err = v.regeditTarget(keyURI + "/Value")
+	if err != nil || got != want || value != "Value" {
+		t.Fatalf("regeditTarget(value) = %q, %q, %v; want %q, \"Value\", nil", got, value, err, want)
+	}
+	if _, _, err := v.regeditTarget(registryVFSRoot); !errors.Is(err, os.ErrInvalid) {
+		t.Fatalf("regeditTarget(root) error = %v, want %v", err, os.ErrInvalid)
+	}
+}
+
+func TestRegeditSameKeyIgnoresLocalizedRoot(t *testing.T) {
+	cases := []struct {
+		address string
+		keyPath string
+		want    bool
+	}{
+		{`Компьютер\HKEY_CURRENT_USER\Software\App`, `HKEY_CURRENT_USER\Software\App`, true},
+		{`Computer\HKEY_CURRENT_USER\Software\App`, `HKEY_CURRENT_USER\Software\App`, true},
+		{`HKEY_CURRENT_USER\Software\App`, `HKEY_CURRENT_USER\Software\App`, true},
+		{`HKEY_CURRENT_USER\SOFTWARE\app`, `HKEY_CURRENT_USER\Software\App`, true},
+		{`Компьютер\HKEY_CURRENT_USER\Software\Other`, `HKEY_CURRENT_USER\Software\App`, false},
+		{``, `HKEY_CURRENT_USER\Software\App`, false},
+	}
+	for _, tc := range cases {
+		if got := regeditSameKey(tc.address, tc.keyPath); got != tc.want {
+			t.Errorf("regeditSameKey(%q, %q) = %v, want %v", tc.address, tc.keyPath, got, tc.want)
+		}
+	}
+}
+
 func TestRegistryVFSListsHivesAndIsReadOnly(t *testing.T) {
 	ctx := context.Background()
 	v := NewRegistryVFS()
@@ -469,6 +514,9 @@ func TestRegistryVFSExportsAKeyAndAValueAsReg_Issue242(t *testing.T) {
 	valueURI := v.Join(keyURI, "Count")
 	if name := v.TransferName(valueURI, nil); name != "Count.reg" {
 		t.Errorf("TransferName of the value = %q", name)
+	}
+	if name := v.TransferName(v.Join(keyURI, `C:_F4_f4.exe`), nil); name != `C#3A_F4_f4.exe.reg` {
+		t.Errorf("TransferName of a value with a colon = %q", name)
 	}
 	content, ok, err = v.TransferContent(ctx, valueURI, nil)
 	if err != nil || !ok {

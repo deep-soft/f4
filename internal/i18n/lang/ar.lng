@@ -1,3 +1,5 @@
+SettingsCenter.SelectFolders.Description=ضمّن المجلدات عند عكس التحديد بالمفتاح *. لا يتم تحديد إدخال المجلد الأصل. / لا يتم تحديد المجلد ..
+SettingsCenter.SelectFolders.Label=تحديد المجلدات
 [Language]
 Name=العربية
 Code=ar
@@ -1089,6 +1091,8 @@ SettingsCenter.NavigationMode.Label=لوحة التنقل
 SettingsCenter.Next=التطابق التالي
 SettingsCenter.PanelAutoFilter.Description=الضغط على Alt وحده وتحريره في اللوحة يفتح مرشحًا يخفي الصفوف التي لا تطابق ما تكتبه؛ ويبقى Alt+حرف للبحث السريع. يُغلق المرشح بضغطة Alt أخرى أو Esc أو Enter، ولا يُغلق بمسح النص. يفتح Ctrl+Alt+F المرشح ويغلقه أيضًا، حتى عند إيقاف هذا الخيار وفي الطرفيات التي لا تُبلغ عن Alt منفردة.
 SettingsCenter.PanelAutoFilter.Label=مرشح تلقائي بضغطة Alt منفردة
+SettingsCenter.PanelQuickSearchXLat.Description=إذا لم يعثر ما تكتبه في البحث السريع أو المرشح التلقائي على أي اسم، يُجرَّب بتخطيط لوحة المفاتيح الآخر حرفًا بحرف، كما يفعل far2l، فيستمر البحث بعد تبديل التخطيط. يبقى في المربع ما كتبته. يسري ذلك أيضًا مع «بحث سريع صارم».
+SettingsCenter.PanelQuickSearchXLat.Label=البحث السريع بالتخطيط الآخر
 SettingsCenter.PanelScrollbarMode.Description=إخفاء شريط التمرير، أو إظهار شريط التمرير البسيط، أو إظهار شريط التمرير الكامل باستخدام الأسهم.
 SettingsCenter.PanelScrollbarMode.Label=شريط تمرير اللوحة
 SettingsCenter.PanelStrictAutoFilter.Description=يتطلب تطابقًا دقيقًا بدلاً من التسامح مع خطأ إملائي واحد عند التصفية أو الانتقال إلى اسم في اللوحة. معطل افتراضيًا: الاستعلامات القصيرة مثل "tes" تطابق أيضًا "destroy".
@@ -2287,3 +2291,5 @@ SettingsCenter.Text.494ca78f7374e46fb2de9ad9f2dbd4aaae89b50b2ca044177a1566a59e06
 SettingsCenter.Text.68a3a5c37c14fdf7456be5f885c24326c82ad174e2d2bedbc2e170af6c8b5fca=ألوان الطرفية الافتراضية
 SettingsCenter.Text.2992700d1e314e8faffef85f0038f19aa57bfa63fa16f768c21d64742288d764=يعيد ألوان ANSI الستة عشر إلى قيمها الافتراضية ويفرغ حقول ألوان الطرفية الخاصة لتأخذ ألوان السمة. يحتفظ Apply بالتغيير، ويتجاهله Cancel.
 SettingsCenter.Text.33eda3510e877f36f141cc98c94203e4a3cde63f294d2215bf6d463a4f2be7ae=أدخل اللون بصيغة #RRGGBB أو اترك الحقل فارغًا لاستخدام اللون الافتراضي
+SettingsCenter.SortNumeric.Label=الفرز الرقمي
+SettingsCenter.SortNumeric.Description=قارن مجموعات الأرقام بحسب قيمتها العددية في كلتا اللوحتين.

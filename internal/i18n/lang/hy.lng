@@ -1,3 +1,5 @@
+SettingsCenter.SelectFolders.Description=*-ով ընտրությունը շրջելիս ներառել պանակները։ Ծնող պանակի .. գրառումը երբեք չի ընտրվում։
+SettingsCenter.SelectFolders.Label=Ընտրել պանակները
 [Language]
 Name=Հայերեն
 Code=hy
@@ -1053,6 +1055,8 @@ SettingsCenter.NavigationMode.Label=Պանետային նավիգացիա
 SettingsCenter.Next=Հաջորդ համընկնումը
 SettingsCenter.PanelAutoFilter.Description=Վահանակում միայն Alt ստեղնը սեղմելն ու բաց թողնելը բացում է զտիչ, որը թաքցնում է մուտքագրվածին չհամապատասխանող տողերը։ Alt+տառը մնում է արագ որոնում։ Զտիչը փակվում է կրկին Alt, Esc կամ Enter սեղմելով, իսկ տեքստը ջնջելով՝ ոչ։ Ctrl+Alt+F-ը նույնպես բացում և փակում է զտիչը, նույնիսկ երբ այս ընտրանքն անջատված է, և այն տերմինալներում, որոնք միայնակ Alt-ի մասին չեն հայտնում։
 SettingsCenter.PanelAutoFilter.Label=Ավտոմատ զտիչ՝ միայն Alt սեղմելով
+SettingsCenter.PanelQuickSearchXLat.Description=Եթե արագ որոնման կամ ավտոմատ զտիչի մեջ մուտքագրվածը ոչ մի անուն չի գտնում, այն փորձվում է ստեղնաշարի մյուս դասավորությամբ՝ նիշ առ նիշ, ինչպես far2l-ում, որպեսզի որոնումը շարունակվի դասավորությունը փոխելուց հետո։ Դաշտում մնում է այն, ինչ մուտքագրել եք։ Գործում է նաև խիստ արագ որոնման դեպքում։
+SettingsCenter.PanelQuickSearchXLat.Label=Արագ որոնում մյուս դասավորությամբ
 SettingsCenter.PanelScrollbarMode.Description=Թաքցրեք սրոլբարը, ցուցադրեք նվազագույնը կամ ցուցադրեք ամբողջ սրոլբարը թեւերով:
 SettingsCenter.PanelScrollbarMode.Label=Պանետի սրոլբար
 SettingsCenter.PanelStrictAutoFilter.Description=Պահանջում է ճշգրիտ համընկնում՝ փոխանակ հանդուրժելու մեկ վրիպակ վահանակում զտելիս կամ անվան անցնելիս։ Լռելյայն անջատված է. կարճ հարցումները, ինչպիսին է «tes»-ը, համընկնում են նաև «destroy»-ի հետ։
@@ -2251,3 +2255,5 @@ SettingsCenter.Text.494ca78f7374e46fb2de9ad9f2dbd4aaae89b50b2ca044177a1566a59e06
 SettingsCenter.Text.68a3a5c37c14fdf7456be5f885c24326c82ad174e2d2bedbc2e170af6c8b5fca=Տերմինալի լռելյայն գույները
 SettingsCenter.Text.2992700d1e314e8faffef85f0038f19aa57bfa63fa16f768c21d64742288d764=16 ANSI գույներին վերադարձնում է լռելյայն արժեքները և մաքրում տերմինալի սեփական գույների դաշտերը, որպեսզի դրանք վերցնեն թեմայի գույները։ Apply-ը պահում է փոփոխությունը, Cancel-ը՝ չեղարկում։
 SettingsCenter.Text.33eda3510e877f36f141cc98c94203e4a3cde63f294d2215bf6d463a4f2be7ae=մուտքագրեք գույնը #RRGGBB տեսքով կամ թողեք դաշտը դատարկ՝ լռելյայն գույնի համար
+SettingsCenter.SortNumeric.Label=Թվային տեսակավորում
+SettingsCenter.SortNumeric.Description=Երկու վահանակներում թվանշանների խմբերը համեմատել ըստ դրանց թվային արժեքի։

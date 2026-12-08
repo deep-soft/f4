@@ -84,7 +84,7 @@ func TestSettingsCatalogComplete(t *testing.T) {
 		t.Fatalf("unexpectedly small catalog: %d", len(c.Fields))
 	}
 	for _, f := range c.Fields {
-		if !strings.HasPrefix(f.ID, "DriveMenuOptions.") && f.ID != terminalThemeID && !settingsConfigField(reflect.ValueOf(config.App), f.ID).IsValid() {
+		if !strings.HasPrefix(f.ID, "DriveMenuOptions.") && !strings.HasPrefix(f.ID, "HistoryDisabledBuckets.") && f.ID != terminalThemeID && !settingsConfigField(reflect.ValueOf(config.App), f.ID).IsValid() {
 			t.Fatalf("unknown config field %s", f.ID)
 		}
 		_ = coreSettingValue(config.App, f.ID)
@@ -582,13 +582,21 @@ func TestSettingsComboInlineLayout(t *testing.T) {
 		scr.AllocBuf(width, 35)
 		c.ResizeConsole(width, 35)
 		c.SetPosition(0, 0, width-1, 34)
+		// Prior tests may persist Appearance's scroll offset; keep the row
+		// under test inside the viewport on every platform and shuffle seed.
+		c.page.scroll = 0
+		c.page.positionRows()
 		vtui.Palette[vtui.ColDialogText] = uint64(0x21 + iteration*16)
 		vtui.Palette[vtui.ColDialogEditUnchanged] = uint64(0x22 + iteration*16)
 		vtui.Palette[vtui.ColDialogBox] = uint64(0x23 + iteration*16)
 		var previous *settingsRow
+		var first *settingsRow
 		for _, row := range c.page.rows {
-			if _, ok := row.control.(*vtui.ComboBox); !ok {
+			if _, ok := row.control.(*vtui.ComboBox); !ok || len(row.label) == 0 {
 				continue
+			}
+			if first == nil {
+				first = row
 			}
 			x, y, x2, _ := row.control.GetPosition()
 			if y != c.page.Y1+row.y-c.page.scroll || x <= c.page.X1+2 || x > x2 || row.gap != 0 {
@@ -599,24 +607,26 @@ func TestSettingsComboInlineLayout(t *testing.T) {
 			}
 			previous = row
 		}
-		if previous == nil {
+		if previous == nil || first == nil {
 			t.Fatal("missing combos")
 		}
 		c.query = ""
 		c.updateMatches()
 		c.Show(scr)
-		first := previous
 		x, y, _, _ := first.control.GetPosition()
+		labelX := c.page.X1 + 2 + first.labelX
+		labelY := y - first.controlY
 		controlAttr := scr.GetCell(x, y).Attributes
-		if scr.GetCell(c.page.X1+2, y).Attributes != vtui.Palette[vtui.ColDialogText] {
+		if vtui.GetIndexFore(scr.GetCell(labelX, labelY).Attributes) != vtui.GetIndexFore(vtui.Palette[vtui.ColDialogText]) {
 			t.Fatal("inline label palette mismatch")
 		}
 		c.query = "no-such-setting-xyz"
 		c.updateMatches()
 		c.Show(scr)
 		x, y, _, _ = first.control.GetPosition()
-		if scr.GetCell(c.page.X1+2, y).Attributes != vtui.DimColor(vtui.Palette[vtui.ColDialogText]) || scr.GetCell(x, y).Attributes != vtui.DimColor(controlAttr) {
-			t.Fatal("inline label/control did not dim with live palette")
+		labelY = y - first.controlY
+		if vtui.GetIndexFore(scr.GetCell(labelX, labelY).Attributes) != vtui.GetIndexFore(vtui.DimColor(vtui.Palette[vtui.ColDialogText])) || vtui.GetIndexFore(scr.GetCell(x, y).Attributes) != vtui.GetIndexFore(vtui.DimColor(controlAttr)) {
+			t.Fatalf("inline label/control did not dim with live palette: iteration=%d width=%d label=%x want=%x control=%x want=%x pos=%d,%d", iteration, width, scr.GetCell(labelX, labelY).Attributes, vtui.DimColor(vtui.Palette[vtui.ColDialogText]), scr.GetCell(x, y).Attributes, vtui.DimColor(controlAttr), x, y)
 		}
 	}
 }

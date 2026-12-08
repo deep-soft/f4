@@ -1,3 +1,5 @@
+SettingsCenter.SelectFolders.Description=Iekļaut mapes, apvēršot atlasi ar *. Vecākdirektorija .. ieraksts nekad netiek atlasīts.
+SettingsCenter.SelectFolders.Label=Atlasīt mapes
 [Language]
 Name=Latviešu
 Code=lv
@@ -1132,6 +1134,8 @@ SettingsCenter.NavigationMode.Label=Navigācijas paneli
 SettingsCenter.Next=Nākamā atbilstība
 SettingsCenter.PanelAutoFilter.Description=Nospiežot un atlaižot tikai Alt taustiņu panelī, atveras filtrs, kas paslēpj rindas, kuras neatbilst ievadītajam; Alt+burts joprojām ir ātrā meklēšana. Filtru aizver atkārtots Alt, Esc vai Enter, bet teksta izdzēšana ne. Arī Ctrl+Alt+F atver un aizver filtru, pat ja šī opcija ir izslēgta, un termināļos, kas neziņo par atsevišķu Alt.
 SettingsCenter.PanelAutoFilter.Label=Automātiskais filtrs ar atsevišķu Alt nospiešanu
+SettingsCenter.PanelQuickSearchXLat.Description=Ja ātrajā meklēšanā vai automātiskajā filtrā ievadītais neatrod nevienu nosaukumu, to pa vienai rakstzīmei mēģina otrā tastatūras izkārtojumā, kā to dara far2l, tāpēc meklēšana turpinās arī pēc izkārtojuma maiņas. Laukā paliek tas, ko ievadījāt. Darbojas arī ar stingro ātro meklēšanu.
+SettingsCenter.PanelQuickSearchXLat.Label=Ātrā meklēšana otrā tastatūras izkārtojumā
 SettingsCenter.PanelScrollbarMode.Description=Pazaudējiet skrullbaru, parādīt minimālo vai parādīt pilnīgu skrullbaru ar lukām.
 SettingsCenter.PanelScrollbarMode.Label=Panel scrollbar
 SettingsCenter.PanelStrictAutoFilter.Description=Pieprasa precīzu atbilstību, nevis pieļauj vienu drukas kļūdu, filtrējot vai pārejot uz nosaukumu panelī. Pēc noklusējuma izslēgts: īsi vaicājumi, piemēram, "tes", atbilst arī "destroy".
@@ -2330,3 +2334,5 @@ SettingsCenter.Text.494ca78f7374e46fb2de9ad9f2dbd4aaae89b50b2ca044177a1566a59e06
 SettingsCenter.Text.68a3a5c37c14fdf7456be5f885c24326c82ad174e2d2bedbc2e170af6c8b5fca=Termināļa noklusējuma krāsas
 SettingsCenter.Text.2992700d1e314e8faffef85f0038f19aa57bfa63fa16f768c21d64742288d764=Atjauno 16 ANSI krāsu noklusējuma vērtības un iztukšo termināļa pašu krāsu laukus, lai tie ņemtu tēmas krāsas. Apply saglabā izmaiņu, Cancel to atmet.
 SettingsCenter.Text.33eda3510e877f36f141cc98c94203e4a3cde63f294d2215bf6d463a4f2be7ae=ievadiet krāsu kā #RRGGBB vai atstājiet lauku tukšu noklusējuma krāsai
+SettingsCenter.SortNumeric.Label=Skaitliskā kārtošana
+SettingsCenter.SortNumeric.Description=Abos paneļos ciparu virknes salīdzināt pēc to skaitliskās vērtības.

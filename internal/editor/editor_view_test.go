@@ -8,6 +8,7 @@ import (
 	"github.com/unxed/f4/internal/config"
 	"github.com/unxed/f4/internal/i18n"
 	"github.com/unxed/f4/internal/piecetable"
+	"github.com/unxed/f4/internal/terminal"
 	"github.com/unxed/f4/internal/testutil"
 	"github.com/unxed/f4/internal/textsearch"
 	"github.com/unxed/f4/internal/theme"
@@ -1213,6 +1214,16 @@ func TestEditorView_LongLinePerformance(t *testing.T) {
 		// Success: all operations finished in time.
 	case <-time.After(3 * time.Second): // 3s — safe timeout for slow CI or heavy terminal.
 		t.Fatal("Performance test timed out. EditorView is likely still hanging on long lines.")
+	}
+}
+
+func TestEditorFragmentRuneCountUsesRemainingSyntaxForFinalFragment(t *testing.T) {
+	line := []byte(strings.Repeat("a", 1<<20))
+	if got := editorFragmentRuneCount(line, false, 17); got != 17 {
+		t.Fatalf("final unwrapped fragment rune count = %d, want remaining syntax count 17", got)
+	}
+	if got := editorFragmentRuneCount([]byte("a🙂"), true, 0); got != 2 {
+		t.Fatalf("fragment rune count = %d, want 2", got)
 	}
 }
 
@@ -2995,16 +3006,32 @@ func (m *editorDeltaSaveVFS) PatchFile(ctx context.Context, src, dst string, pie
 	return nil
 }
 
+// editorSaveTimeout is how long waitEditorSave lets a save run before it
+// calls the save hung. A save of a test's few lines takes milliseconds; the
+// margin is for a loaded -race runner, the same as pumpUntil's. Three seconds
+// was not enough there: TestMappedEditor_RefusedRenameIsRetriedWithoutTheMapping
+// timed out in CI's Race shard (2026-12-02, internal/editor 101 s under -race)
+// and passes in 10 ms everywhere else, 300 runs in 300 under -race with
+// GOMAXPROCS=2 and a second -race test run beside it.
+const editorSaveTimeout = 15 * time.Second
+
+// waitEditorSave runs the UI tasks a save posts until the save is done. The
+// deadline is checked between tasks, so a task that runs long is waited for.
+// When it runs out the goroutines are dumped: a save that does hang says
+// where (releaseMappingForSave waiting for a reader, onUIAndWait for a task).
 func waitEditorSave(t *testing.T, editor *EditorView) {
 	t.Helper()
-	deadline := time.NewTimer(3 * time.Second)
+	start := time.Now()
+	deadline := time.NewTimer(editorSaveTimeout)
 	defer deadline.Stop()
 	for editor.Saving {
 		select {
 		case task := <-vtui.FrameManager.TaskChan:
 			task()
 		case <-deadline.C:
-			t.Fatal("timeout waiting for editor save")
+			stacks := make([]byte, 1<<20)
+			stacks = stacks[:runtime.Stack(stacks, true)]
+			t.Fatalf("timeout waiting for editor save after %v; goroutines:\n%s", time.Since(start).Round(time.Millisecond), stacks)
 		}
 	}
 }
@@ -5280,6 +5307,7 @@ func TestEditorView_MouseBlockSelection_AltShiftCopiesAndKeepsSelection(t *testi
 	if !ev.RectSelActive {
 		t.Fatal("rectangular selection should remain highlighted after release")
 	}
+	terminal.WaitForAsyncClipboard()
 	if got, want := vtui.GetClipboard(), "bc\n23\nwx"; got != want {
 		t.Errorf("mouse rectangular copy = %q, want %q", got, want)
 	}
@@ -5303,6 +5331,7 @@ func TestEditorView_RectangularSelection_Copy(t *testing.T) {
 
 	vtui.SetClipboard("")
 	ev.CopySelection()
+	terminal.WaitForAsyncClipboard()
 
 	expected := "ine1\nine2\nine3"
 	if vtui.GetClipboard() != expected {
@@ -5822,13 +5851,15 @@ func TestEditor_ColorerDrawsWithoutAStateChain(t *testing.T) {
 func TestEditor_LineTextForHighlight(t *testing.T) {
 	vtui.FrameManager.Init(vtui.NewSilentScreenBuf())
 
-	ev := NewEditorView(piecetable.New([]byte("alpha\nbeta\ngamma")), nil, "test.txt")
+	ev := NewEditorView(piecetable.New([]byte("alpha\nbeta\r\ngamma")), nil, "test.txt")
 	defer ev.Close()
 
-	// The terminator is part of what the parsers are fed, and the parse
-	// state of the next line depends on having seen it.
-	if got, ok := ev.lineTextForHighlight(0); !ok || got != "alpha\n" {
+	// Colorer is fed a line without its line break, as FarColorer is (#2393).
+	if got, ok := ev.lineTextForHighlight(0); !ok || got != "alpha" {
 		t.Errorf("line 0 came back as %q, ok=%v", got, ok)
+	}
+	if got, ok := ev.lineTextForHighlight(1); !ok || got != "beta" {
+		t.Errorf("a CRLF line came back as %q, ok=%v", got, ok)
 	}
 	if got, ok := ev.lineTextForHighlight(2); !ok || got != "gamma" {
 		t.Errorf("the last line came back as %q, ok=%v", got, ok)

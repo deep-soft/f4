@@ -297,27 +297,8 @@ func actionCommandHistory(pf *panel.PanelsFrame) {
 		return
 	}
 
-	var richCmds []history.HistoryRecord
 	hp, isF4 := vtui.GlobalHistoryProvider.(*history.F4HistoryProvider)
-	if isF4 {
-		richCmds = hp.LoadRichHistory("cmdline")
-	} else {
-		for _, c := range h {
-			richCmds = append(richCmds, history.HistoryRecord{Name: c})
-		}
-	}
-	if len(richCmds) == 0 && len(h) > 0 {
-		richCmds = history.RecordsFromNames(h)
-	}
-	// The tab/workspace branch originally stored command directories in a
-	// parallel history. Fold those records into upstream's richer history
-	// model so existing sessions retain their paths after the merge.
-	legacyPaths := history.LoadCommandHistoryPaths(h)
-	for i := range richCmds {
-		if richCmds[i].Directory() == "" && i < len(legacyPaths) {
-			richCmds[i].Dir = legacyPaths[i]
-		}
-	}
+	richCmds := history.CommandRecords(vtui.GlobalHistoryProvider, h)
 
 	menu := vtui.NewVMenu(i18n.Msg("History.CommandsTitle"))
 	menu.SetHelp("History")
@@ -358,9 +339,9 @@ func actionCommandHistory(pf *panel.PanelsFrame) {
 		showCommandHistoryDetails(pf, rec, search, menu)
 	}
 
-	// Shared "paste selected command" path used by Enter and mouse click.
+	// Shared "paste selected command" path used by Ctrl+Enter and mouse click.
 	// The record is passed in because VMenu.Close restores its initial
-	// selection, which would otherwise make Enter paste a different row.
+	// selection, which would otherwise make Ctrl+Enter paste a different row.
 	pasteRecord := func(rec history.HistoryRecord) {
 		search.cleanup()
 		pf.CmdLine.Edit.SetText(rec.Name)
@@ -403,8 +384,20 @@ func actionCommandHistory(pf *panel.PanelsFrame) {
 				}
 				return true
 			}
-			menu.Close()
-			pasteRecord(rec)
+			if ctrl && !shift && !alt {
+				menu.Close()
+				pasteRecord(rec)
+				return true
+			}
+			if !ctrl && !shift && !alt {
+				search.cleanup()
+				menu.Close()
+				pf.CmdLine.Edit.SetText(rec.Name)
+				pf.CmdLine.Edit.HistoryPos = -1
+				pf.SetCommandLineFocus(true)
+				pf.ProcessKey(e)
+				return true
+			}
 			return true
 		}
 
@@ -659,20 +652,8 @@ func actionSortMenuForPanel(pf *panel.PanelsFrame, fsp *panel.FileSystemPanel) {
 		Shortcut: keymap.MenuShortcutsForAction("Shell", "Panel.SortUseGroups"),
 	})
 
-	// Numeric ("natural") name sort (f4#1471): far3 shows this as a checkbox
-	// next to sort-by-name; f4's sort menu keeps every boolean modifier in the
-	// same toggle-row style as "use sort groups" instead.
-	numericPrefix := "  "
-	if fsp.SortNumeric {
-		numericPrefix = panel.MenuCheckMark + " "
-	}
-	menu.AddItem(vtui.MenuItem{
-		Text:     numericPrefix + i18n.Msg("Menu.SortNumeric"),
-		Shortcut: keymap.MenuShortcutsForAction("Shell", "Panel.SortNumeric"),
-	})
-
-	// "Show selected first" (far's Shift+F12): the same toggle-row style,
-	// third of the boolean modifiers between the sort modes and the group menu.
+	// "Show selected first" (far's Shift+F12): the same toggle-row style as
+	// the sort-group option, between the sort modes and the group menu.
 	selectedPrefix := "  "
 	if fsp.SortSelectedFirst {
 		selectedPrefix = panel.MenuCheckMark + " "
@@ -688,12 +669,10 @@ func actionSortMenuForPanel(pf *panel.PanelsFrame, fsp *panel.FileSystemPanel) {
 		switch {
 		case idx >= 0 && idx < len(entries):
 			fsp.SetSortMode(entries[idx].mode)
-		case idx == len(entries)+4:
-			fsp.ShowGroupMenu()
 		case idx == len(entries)+3:
-			fsp.ToggleSortSelectedFirst()
+			fsp.ShowGroupMenu()
 		case idx == len(entries)+2:
-			fsp.ToggleSortNumeric()
+			fsp.ToggleSortSelectedFirst()
 		case idx == len(entries)+1:
 			fsp.ToggleSortGroups()
 		default:
@@ -703,7 +682,7 @@ func actionSortMenuForPanel(pf *panel.PanelsFrame, fsp *panel.FileSystemPanel) {
 		vtui.FrameManager.Redraw()
 	}
 
-	w, h := 36, len(entries)+7
+	w, h := 36, len(entries)+6
 	panelX1, panelY1, panelX2, panelY2 := fsp.GetPosition()
 	panelW := panelX2 - panelX1 + 1
 	panelH := panelY2 - panelY1 + 1
@@ -976,9 +955,85 @@ func showEditor(pf *panel.PanelsFrame, v vfs.VFS, path string, f vfs.ReadAtClose
 	ev.Mapped = mapped
 	ev.ResizeConsole(pf.LastW, pf.LastH)
 	ev.StartIndexing()
-	ev.OnClose = takeStartupEditorHook(v, path)
+	ev.OnClose = returnToOriginPanel(pf, takeStartupEditorHook(v, path), ev)
 
 	vtui.FrameManager.AddScreen(ev)
+}
+
+// returnToOriginPanel wraps the close hook of an editor or viewer being opened
+// so that, with EditorReturnsToOriginPanel on, closing it makes the panel that
+// was active at opening active again, even if another panel was made active
+// while the editor was open (f4#2247). The same goes for the workspace: if the
+// editor was left for another workspace and came back to, closing it returns to
+// the workspace it was opened from, not to the one used last. Off, the hook is
+// untouched and the last active panel and workspace stay, as in far2l and Far
+// Manager. frame is the editor or viewer being opened.
+func returnToOriginPanel(pf *panel.PanelsFrame, prev func(), frame vtui.Frame) func() {
+	if pf == nil || !config.App.EditorReturnsToOriginPanel {
+		return prev
+	}
+	origin := pf.ActiveIdx
+	originScreen := activeAppScreen()
+	return func() {
+		if prev != nil {
+			prev()
+		}
+		returnToOriginWorkspace(originScreen, frame)
+		if origin < 0 || origin > 1 || pf.ActiveIdx == origin {
+			return
+		}
+		if !pf.Wide && (origin != 0 || !pf.ShowLeftPanel) && (origin != 1 || !pf.ShowRightPanel) {
+			return
+		}
+		pf.ActiveIdx = origin
+		if pf.Wide {
+			pf.WidePanel = origin
+			pf.ResizeConsole(pf.LastW, pf.LastH)
+		}
+		pf.LastKey = 0
+	}
+}
+
+// activeAppScreen is the workspace that is active now, nil if there is none.
+func activeAppScreen() *vtui.AppScreen {
+	fm := vtui.FrameManager
+	if fm == nil || fm.ActiveIdx < 0 || fm.ActiveIdx >= len(fm.Screens) {
+		return nil
+	}
+	return fm.Screens[fm.ActiveIdx]
+}
+
+// returnToOriginWorkspace makes origin the active workspace again after frame,
+// which sits in the active workspace, was closed. Without it the frame manager
+// goes back to the workspace that was in use before the closed one, which is
+// not the one the editor was opened from once the user switched around
+// (Ctrl+Tab) while it was open (f4#2247). The switch is queued: the frame is
+// being torn down right now, and the frame manager removes its workspace later.
+func returnToOriginWorkspace(origin *vtui.AppScreen, frame vtui.Frame) {
+	cur := activeAppScreen()
+	if origin == nil || cur == nil || cur == origin {
+		return
+	}
+	closing := false
+	for _, f := range cur.Frames {
+		if f == frame {
+			closing = true
+			break
+		}
+	}
+	if !closing {
+		return
+	}
+	vtui.FrameManager.PostTask(func() {
+		for i, s := range vtui.FrameManager.Screens {
+			if s == origin {
+				if i != vtui.FrameManager.ActiveIdx {
+					vtui.FrameManager.SwitchScreen(i)
+				}
+				return
+			}
+		}
+	})
 }
 
 func findOpenedEditor(v vfs.VFS, path string) (*editor.EditorView, int) {
@@ -1217,6 +1272,7 @@ func showViewerMode(pf *panel.PanelsFrame, vv *viewer.ViewerView, path string, f
 		vv.HexAuto = false
 	}
 	vv.ResizeConsole(pf.LastW, pf.LastH)
+	vv.OnClose = returnToOriginPanel(pf, vv.OnClose, vv)
 	vtui.FrameManager.AddScreen(vv)
 }
 
@@ -1279,6 +1335,7 @@ func actionSwitchEditorToViewer(ev *editor.EditorView) {
 			vtui.ShowMessage(" Error ", fmt.Sprintf("Failed to open file in vv:\n%v", err), []string{"&Ok"})
 			return
 		}
+		configureViewerSelection(vv)
 
 		// viewer.NewViewerView normally follows the saved per-file override, but the
 		// editor can have a just-selected or conversion codepage that is not in
@@ -1792,6 +1849,7 @@ func openPlainViewer(pf *panel.PanelsFrame, v vfs.VFS, path string, forceHex boo
 			ctx = context.WithValue(ctx, vfs.ProgressKey, vfs.ProgressCallback(update))
 			var err error
 			vv, err = viewer.NewViewerView(ctx, v, path)
+			configureViewerSelection(vv)
 			return err
 		}, func(err error) {
 			if err != nil {
@@ -1818,6 +1876,7 @@ func openPlainViewer(pf *panel.PanelsFrame, v vfs.VFS, path string, forceHex boo
 		ctx = context.WithValue(ctx, vfs.ProgressKey, vfs.ProgressCallback(update))
 		var err error
 		vv, err = viewer.NewViewerView(ctx, v, path)
+		configureViewerSelection(vv)
 		return err
 	}, func(err error) {
 		if err != nil {
@@ -2247,6 +2306,12 @@ func actionNewFile(pf *panel.PanelsFrame) {
 		// The prompt opens on the last name entered here, selected, as Far
 		// does: the first character typed replaces it (#2124).
 		nameEdit = history.AttachHistoryUseLast(history.InputBoxEdit(dlg.Window), history.NewEditHistoryID)
+		// A click in the field only places the cursor; the history opens on the
+		// arrow or the mouse wheel, wherever the pointer is in the dialog (#2124).
+		nameEdit.HistoryButtonOnly = true
+		nameEdit.StrictAutoComplete = true
+		nameEdit.HistorySearchKeepTypedText = true
+		dlg.WheelHistory = true
 	}
 }
 
@@ -2303,6 +2368,33 @@ func actionViewFileMode(pf *panel.PanelsFrame, forceHex bool) {
 		}
 		name := fsp.GetSelectedName()
 		path := fsp.Vfs.Join(fsp.Vfs.GetPath(), name)
+		if !forceHex {
+			panelItems := make([]vfs.ViewerPanelItem, 0, len(fsp.Entries))
+			for _, entry := range fsp.Entries {
+				panelItems = append(panelItems, vfs.ViewerPanelItem{
+					URI:  fsp.Vfs.Join(fsp.Vfs.GetPath(), entry.Name),
+					Item: entry.VFSItem,
+				})
+			}
+			selectedURI := make([]string, 0)
+			for _, selected := range fsp.GetMarkedNames() {
+				selectedURI = append(selectedURI, fsp.Vfs.Join(fsp.Vfs.GetPath(), selected))
+			}
+			frame, handled, err := vfs.OpenViewerFromProviders(context.Background(), vfs.ViewerRequest{
+				VFS: fsp.Vfs, HostVFS: vfs.NewViewerHostVFS(fsp.Vfs), Path: path, Item: fsp.Entries[idx].VFSItem,
+				Panel: vfs.NewViewerPanelSnapshot(panelItems, path, selectedURI),
+			})
+			if err != nil {
+				vtui.ShowMessage(i18n.Msg("Error.Title"), err.Error(), []string{i18n.Msg("vtui.Ok")})
+				return
+			}
+			if handled {
+				if vtui.FrameManager != nil {
+					vtui.FrameManager.AddScreen(frame)
+				}
+				return
+			}
+		}
 		actionOpenViewerMode(pf, fsp.Vfs, path, forceHex)
 	}
 }
@@ -2407,9 +2499,13 @@ func actionCalcDirSize(pf *panel.PanelsFrame, fsp *panel.FileSystemPanel, idx in
 	basePath := fsp.Vfs.GetPath()
 
 	var targetPath = fsp.Vfs.Join(basePath, name)
+	scanOpts := vfs.ScanOptions{FollowSymlinkDirs: false}
+	if vfs.LinkKindOf(&entry.VFSItem) == vfs.LinkJunction {
+		scanOpts.FollowRootSymlinkDirs = true
+	}
 	actionRunSizeScan(pf, fsp,
 		func(ctx context.Context, cb vfs.ScanCallback) (vfs.OpStats, error) {
-			return vfs.CalculateStatsWithOptions(ctx, fsp.Vfs, targetPath, []string{""}, vfs.ScanOptions{FollowSymlinkDirs: false}, cb)
+			return vfs.CalculateStatsWithOptions(ctx, fsp.Vfs, targetPath, []string{""}, scanOpts, cb)
 		},
 		func(totalStats vfs.OpStats) {
 			entry.Size = totalStats.FilesSize(config.App.DirSizeCountsFolders)
@@ -2821,6 +2917,12 @@ func actionCopyMove(pf *panel.PanelsFrame, isMove bool) {
 	editDest := vtui.NewEdit(0, 0, 10, initialDest)
 	editDest.PathHintsEnabled = true
 	history.AttachHistoryUseLast(editDest, history.CopyDestHistoryID)
+	// A click in the field only places the cursor; the history opens on the
+	// arrow or the mouse wheel, wherever the pointer is in the dialog (#2124).
+	editDest.HistoryButtonOnly = true
+	editDest.StrictAutoComplete = true
+	editDest.HistorySearchKeepTypedText = true
+	dlg.WheelHistory = editDest
 	dlg.AddItem(editDest)
 
 	modes := []string{i18n.Msg("Op.Queue"), i18n.Msg("Op.Background"), i18n.Msg("Op.Foreground")}
@@ -3117,7 +3219,7 @@ func actionCreateLink(pf *panel.PanelsFrame) {
 
 	// The radio options use the room reserved for the old dropdown list, so
 	// all link types stay visible without covering the buttons (f4#1861).
-	const linkDialogWidth, linkDialogHeight = 52, 16
+	const linkDialogWidth, linkDialogHeight = 52, 18
 	dlg := vtui.NewCenteredDialog(linkDialogWidth, linkDialogHeight, i18n.Msg("Link.Title"))
 	dlg.ShowClose = true
 
@@ -3135,6 +3237,10 @@ func actionCreateLink(pf *panel.PanelsFrame) {
 	}
 	linkTypeGroup := vtui.NewRadioGroup(0, 0, 1, linkTypes)
 	lblType := vtui.NewLabel(0, 0, i18n.Msg("Link.Type"), linkTypeGroup)
+	chkRelative := vtui.NewCheckbox(0, 0, i18n.Msg("Link.Relative"), false)
+	_, srcLocal := fspSrc.Vfs.(*vfs.OSVFS)
+	_, dstLocal := fspDst.Vfs.(*vfs.OSVFS)
+	chkRelative.SetDisabled(!srcLocal || !dstLocal)
 
 	btnOk := vtui.NewButton(0, 0, i18n.Msg("Link.Btn"))
 	btnOk.IsDefault = true
@@ -3143,6 +3249,7 @@ func actionCreateLink(pf *panel.PanelsFrame) {
 	btnOk.OnClick = func() {
 		dest := editDest.GetText()
 		linkType := linkTypeGroup.Selected
+		relativeSymlink := chkRelative.State == 1
 		dlg.Close()
 		if dest == "" {
 			return
@@ -3155,8 +3262,6 @@ func actionCreateLink(pf *panel.PanelsFrame) {
 			// A name without a path is made next to the source, as far3 does:
 			// the passive panel's folder is only the default the field
 			// starts with (f4#1861).
-			_, srcLocal := srcVfs.(*vfs.OSVFS)
-			_, dstLocal := dstVfs.(*vfs.OSVFS)
 			if srcLocal && dstLocal {
 				if abs, err := srcVfs.Abs(dest); err == nil {
 					dest = abs
@@ -3177,7 +3282,13 @@ func actionCreateLink(pf *panel.PanelsFrame) {
 				switch linkType {
 				case 0: // Symlink
 					if symVFS, ok := dstVfs.(vfs.SymlinkVFS); ok {
-						err = symVFS.Symlink(ctx.Context, targetPath, linkPath)
+						linkTarget := targetPath
+						if relativeSymlink {
+							linkTarget, err = filepath.Rel(filepath.Dir(linkPath), targetPath)
+						}
+						if err == nil {
+							err = symVFS.Symlink(ctx.Context, linkTarget, linkPath)
+						}
 					} else {
 						err = fmt.Errorf("symlinks are not supported on destination filesystem")
 					}
@@ -3214,6 +3325,7 @@ func actionCreateLink(pf *panel.PanelsFrame) {
 
 	dlg.AddItem(lblType)
 	dlg.AddItem(linkTypeGroup)
+	dlg.AddItem(chkRelative)
 	sepButtons := vtui.NewSeparator(0, 0, linkDialogWidth, true, true)
 	dlg.AddItem(sepButtons)
 	dlg.AddItem(btnOk)
@@ -3231,6 +3343,7 @@ func actionCreateLink(pf *panel.PanelsFrame) {
 
 	vbox.Add(lblType, vtui.Margins{Top: 1}, vtui.AlignLeft)
 	vbox.Add(linkTypeGroup, vtui.Margins{}, vtui.AlignLeft)
+	vbox.Add(chkRelative, vtui.Margins{}, vtui.AlignLeft)
 	vbox.Add(sepButtons, vtui.Margins{Top: 1, Left: -2, Right: -2}, vtui.AlignFill)
 	vbox.Add(hbox, vtui.Margins{}, vtui.AlignFill)
 	vbox.Apply()
@@ -3891,17 +4004,22 @@ func actionMkDir(pf *panel.PanelsFrame) {
 		activeVfs = vfs.NewOSVFS(destPath)
 	}
 
-	dlg := vtui.NewCenteredDialog(40, 11, i18n.Msg("MakeFolder.Title"))
-	dlg.ShowClose = true
+	// Leave enough room below the mode selector for its five-row popup before
+	// the separator and buttons; the previous compact height let the popup
+	// cover the buttons and clipped translated layouts.
+	dlg := dialog.NewFileDialog(i18n.Msg("MakeFolder.Title"), 14)
 
 	editName := vtui.NewEdit(0, 0, 10, "")
 	editName.PathHintsEnabled = true
-	// Keep history available through its explicit menu and navigation keys, but
-	// do not let a matching old name intercept Enter while typing a new one.
-	editName.NoAutoComplete = true
 	// The field opens on the last folder created, selected, as in Far: Enter
 	// takes it again, the first character typed replaces it (#2124).
 	history.AttachHistoryUseLast(editName, history.NewFolderHistoryID)
+	// A click in the field only places the cursor; the history opens on the
+	// arrow or the mouse wheel, wherever the pointer is in the dialog (#2124).
+	editName.HistoryButtonOnly = true
+	editName.StrictAutoComplete = true
+	editName.HistorySearchKeepTypedText = true
+	dlg.WheelHistory = editName
 	lblPrompt := vtui.NewLabel(0, 0, i18n.Msg("MakeFolder.Prompt"), editName)
 	dlg.AddItem(lblPrompt)
 	dlg.AddItem(editName)
@@ -3919,22 +4037,38 @@ func actionMkDir(pf *panel.PanelsFrame) {
 	btnOk := vtui.NewButton(0, 0, i18n.Msg("vtui.Ok"))
 	btnOk.IsDefault = true
 	btnCancel := vtui.NewButton(0, 0, i18n.Msg("vtui.Cancel"))
+	sepButtons := vtui.NewSeparator(0, 0, dlg.X2-dlg.X1+1, true, true)
+	dlg.AddItem(comboMode)
 	dlg.AddItem(btnOk)
 	dlg.AddItem(btnCancel)
-	dlg.AddItem(comboMode)
+	dlg.AddItem(sepButtons)
 
-	vbox := vtui.NewVBoxLayout(dlg.X1+2, dlg.Y1+2, 40-4, 11-4)
+	vbox := vtui.NewVBoxLayout(dlg.X1+2, dlg.Y1+2, dlg.X2-2, dlg.Y2-1)
 	vbox.Add(lblPrompt, vtui.Margins{}, vtui.AlignLeft)
-	vbox.Add(editName, vtui.Margins{Top: 1}, vtui.AlignFill)
+	vbox.Add(editName, vtui.Margins{}, vtui.AlignFill)
 
-	hbox := vtui.NewHBoxLayout(0, 0, 40-4, 1)
+	hbox := vtui.NewHBoxLayout(0, 0, dlg.X2-dlg.X1-3, 1)
 	hbox.HorizontalAlign = vtui.AlignCenter
 	hbox.Spacing = 2
 	hbox.Add(btnOk, vtui.Margins{}, vtui.AlignTop)
 	hbox.Add(btnCancel, vtui.Margins{}, vtui.AlignTop)
-	vbox.Add(hbox, vtui.Margins{Top: 1}, vtui.AlignFill)
 	vbox.Add(comboMode, vtui.Margins{Top: 1}, vtui.AlignCenter)
-	vbox.Apply()
+	vbox.Add(sepButtons, vtui.Margins{Left: -2, Right: -2}, vtui.AlignFill)
+	vbox.Add(hbox, vtui.Margins{Top: 4}, vtui.AlignFill)
+	modeWidth := 30
+	dlg.SetLayout(func() {
+		// Restore the selector's preferred width before applying the layout so
+		// widening the dialog restores it too. In a narrow window, let it yield
+		// to the frame while the name field continues to fill the available row.
+		x1, y1, _, y2 := comboMode.GetPosition()
+		comboMode.SetPosition(x1, y1, x1+modeWidth-1, y2)
+		hbox.SetPosition(0, 0, dlg.X2-dlg.X1-3, 1)
+		vbox.SetPosition(dlg.X1+2, dlg.Y1+2, dlg.X2-2, dlg.Y2-1)
+		vbox.Apply()
+		if x1, y1, x2, y2 := comboMode.GetPosition(); x2 > dlg.X2-2 {
+			comboMode.SetPosition(x1, y1, dlg.X2-2, y2)
+		}
+	})
 
 	dlg.SetFocusedItem(editName)
 

@@ -37,7 +37,7 @@ require (
 	github.com/unxed/sevenzip v0.1.8
 	github.com/unxed/tar v0.1.141
 	github.com/unxed/vtinput v0.1.12
-	github.com/unxed/vtui v0.1.422
+	github.com/unxed/vtui v0.1.441
 	github.com/unxed/zip v0.1.146
 	github.com/unxed/zipper v0.1.178
 	github.com/vmihailenco/msgpack/v5 v5.4.1
@@ -85,7 +85,7 @@ require (
 	github.com/danieljoos/wincred v1.2.3 // indirect
 	github.com/danielpaulus/go-ios v1.2.2-0.20260805152531-ebec9a0b076c // indirect
 	github.com/felixge/httpsnoop v1.0.4 // indirect
-	github.com/go-logr/logr v1.4.3 // indirect
+	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/godbus/dbus/v5 v5.2.2 // indirect
 	github.com/google/btree v1.1.2 // indirect
@@ -94,6 +94,7 @@ require (
 	github.com/googleapis/enterprise-certificate-proxy v0.3.11 // indirect
 	github.com/googleapis/gax-go/v2 v2.17.0 // indirect
 	github.com/grandcat/zeroconf v1.0.0 // indirect
+	github.com/kr/text v0.2.0 // indirect
 	github.com/miekg/dns v1.1.57 // indirect
 	github.com/quic-go/quic-go v0.59.1 // indirect
 	github.com/songgao/water v0.0.0-20200317203138-2b4b6d7c09d8 // indirect
@@ -104,9 +105,10 @@ require (
 	go.mozilla.org/pkcs7 v0.9.0 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.61.0 // indirect
-	go.opentelemetry.io/otel v1.44.0 // indirect
-	go.opentelemetry.io/otel/metric v1.44.0 // indirect
-	go.opentelemetry.io/otel/trace v1.44.0 // indirect
+	go.opentelemetry.io/otel v1.47.0 // indirect
+	go.opentelemetry.io/otel/log v1.47.0 // indirect
+	go.opentelemetry.io/otel/metric v1.47.0 // indirect
+	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	golang.org/x/exp v0.0.0-20230725093048-515e97ebf090 // indirect
 	golang.org/x/mod v0.41.0 // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect
@@ -161,7 +163,7 @@ require (
 
 require (
 	github.com/STARRY-S/zip v0.2.3 // indirect
-	github.com/andybalholm/brotli v1.2.2 // indirect
+	github.com/andybalholm/brotli v1.2.7 // indirect
 	github.com/bodgit/plumbing v1.3.0 // indirect
 	github.com/bodgit/sevenzip v1.6.4 // indirect
 	github.com/bodgit/windows v1.0.1 // indirect
@@ -181,7 +183,7 @@ require (
 	github.com/hashicorp/errwrap v1.0.0 // indirect
 	github.com/hashicorp/go-multierror v1.1.1 // indirect
 	github.com/hashicorp/golang-lru/v2 v2.0.7 // indirect
-	github.com/klauspost/compress v1.19.2
+	github.com/klauspost/compress v1.20.2
 	github.com/klauspost/pgzip v1.2.6
 	github.com/kr/fs v0.1.0 // indirect
 	github.com/mikelolasagasti/xz v1.0.1 // indirect
@@ -225,16 +227,14 @@ replace github.com/go-webgpu/goffi => github.com/unxed/goffi v0.1.11
 // which vtui calls, until gogpu/gogpu#506 is released. vtui's go.mod has the
 // same line, but a replace applies only in the main module; the plugin
 // modules that build f4 (plugins/android, ios, cloudfox) carry it too.
-replace github.com/gogpu/gogpu => github.com/unxed/gogpu v0.53.1-drag.1-altgr.1
+// Includes gogpu/gogpu#502: synchronize the macOS layer when display scale changes.
+replace github.com/gogpu/gogpu => github.com/unxed/gogpu v0.53.1-drag.1-altgr.2
 
-// f4 --gui memory and idle CPU, until upstream merges and tags them (tracked
-// in docs/UPSTREAM.md): vtui v0.1.422 with unxed/vtui#250 (fallback fonts from
-// the cmap table), unxed/vtui#251 (no MSAA) and unxed/vtui#253 (caret blink on
-// the held frame), and gg v0.52.5 with gogpu/gg#546 (one copy of each font)
-// and gogpu/gg#547 (SetAcceleratorMaxSampleCount). The plugin modules carry
-// the same lines.
-replace github.com/unxed/vtui => github.com/sogonov/vtui v0.1.423-memcpu.1
-
+// f4 --gui memory, until upstream merges and tags it (tracked in
+// docs/UPSTREAM.md): gg v0.52.5 with gogpu/gg#546 (one copy of each font) and
+// gogpu/gg#547 (SetAcceleratorMaxSampleCount). vtui's part (unxed/vtui#250,
+// #251, #253) is in vtui v0.1.429 and needs no replace. The plugin modules
+// carry the same line.
 replace github.com/gogpu/gg => github.com/sogonov/gg v0.52.6-memory.1
 
 replace github.com/unxed/f4/plugins/android => ./plugins/android

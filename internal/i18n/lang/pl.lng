@@ -1,3 +1,5 @@
+SettingsCenter.SelectFolders.Description=Uwzględniaj foldery przy odwracaniu zaznaczenia klawiszem *. Wpis katalogu nadrzędnego .. nigdy nie jest zaznaczany.
+SettingsCenter.SelectFolders.Label=Zaznaczaj foldery
 [Language]
 Name=Polski
 Code=pl
@@ -1135,6 +1137,8 @@ SettingsCenter.NavigationMode.Label=Nawigacja w panelu
 SettingsCenter.Next=Następne dopasowanie
 SettingsCenter.PanelAutoFilter.Description=Naciśnięcie i puszczenie samego klawisza Alt w panelu otwiera filtr, który ukrywa wiersze niepasujące do wpisanego tekstu; Alt+litera pozostaje szybkim wyszukiwaniem. Filtr zamyka ponowny Alt, Esc lub Enter, a usunięcie tekstu nie. Ctrl+Alt+F także otwiera i zamyka filtr, nawet przy wyłączonej opcji i w terminalach, które nie zgłaszają samego Alt.
 SettingsCenter.PanelAutoFilter.Label=Autofiltr po samym naciśnięciu Alt
+SettingsCenter.PanelQuickSearchXLat.Description=Jeśli to, co wpiszesz w szybkim wyszukiwaniu lub autofiltrze, nie znajduje żadnej nazwy, jest próbowane znak po znaku w drugim układzie klawiatury, tak jak robi to far2l, więc wyszukiwanie trwa dalej po zmianie układu. W polu zostaje to, co wpisano. Działa także ze ścisłym szybkim wyszukiwaniem.
+SettingsCenter.PanelQuickSearchXLat.Label=Szybkie wyszukiwanie w drugim układzie
 SettingsCenter.PanelScrollbarMode.Description=Ukryj strzałkę, pokaż minimalną strzałkę lub pokaż pełną strzałką.
 SettingsCenter.PanelScrollbarMode.Label=Taśma prześwietlacza
 SettingsCenter.PanelStrictAutoFilter.Description=Wymaga dokładnego dopasowania zamiast tolerować jedną literówkę podczas filtrowania lub przechodzenia do nazwy w panelu. Domyślnie wyłączone: krótkie zapytania, takie jak "tes", pasują też do "destroy".
@@ -2333,3 +2337,5 @@ SettingsCenter.Text.494ca78f7374e46fb2de9ad9f2dbd4aaae89b50b2ca044177a1566a59e06
 SettingsCenter.Text.68a3a5c37c14fdf7456be5f885c24326c82ad174e2d2bedbc2e170af6c8b5fca=Domyślne kolory terminala
 SettingsCenter.Text.2992700d1e314e8faffef85f0038f19aa57bfa63fa16f768c21d64742288d764=Przywraca 16 kolorom ANSI wartości domyślne i czyści pola własnych kolorów terminala, aby przyjęły kolory motywu. Apply zachowuje zmianę, Cancel ją odrzuca.
 SettingsCenter.Text.33eda3510e877f36f141cc98c94203e4a3cde63f294d2215bf6d463a4f2be7ae=wpisz kolor jako #RRGGBB lub zostaw pole puste, aby użyć koloru domyślnego
+SettingsCenter.SortNumeric.Label=Sortowanie numeryczne
+SettingsCenter.SortNumeric.Description=Porównuj ciągi cyfr według ich wartości liczbowej w obu panelach.

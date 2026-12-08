@@ -1,3 +1,5 @@
+SettingsCenter.SelectFolders.Description=Įtraukti aplankus apverčiant pasirinkimą klavišu *. Tėvinio katalogo .. įrašas niekada nežymimas.
+SettingsCenter.SelectFolders.Label=Žymėti aplankus
 [Language]
 Name=Lietuvių
 Code=lt
@@ -1132,6 +1134,8 @@ SettingsCenter.NavigationMode.Label=Panele navigacija
 SettingsCenter.Next=Kitas atitikmuo
 SettingsCenter.PanelAutoFilter.Description=Skydelyje paspaudus ir atleidus vien Alt klavišą atsiveria filtras, slepiantis su įvestu tekstu nesutampančias eilutes; Alt+raidė lieka greitoji paieška. Filtrą užveria dar vienas Alt, Esc arba Enter, o teksto ištrynimas – ne. Ctrl+Alt+F taip pat atveria ir užveria filtrą, net kai ši parinktis išjungta, ir terminaluose, kurie nepraneša apie vieną Alt.
 SettingsCenter.PanelAutoFilter.Label=Automatinis filtras paspaudus vien Alt
+SettingsCenter.PanelQuickSearchXLat.Description=Jei tai, ką įvedate greitojoje paieškoje ar automatiniame filtre, neranda jokio pavadinimo, tai bandoma kitu klaviatūros išdėstymu po vieną simbolį, kaip daro far2l, todėl paieška tęsiasi ir pakeitus išdėstymą. Laukelyje lieka tai, ką įvedėte. Galioja ir su griežta greitąja paieška.
+SettingsCenter.PanelQuickSearchXLat.Label=Greitoji paieška kitu išdėstymu
 SettingsCenter.PanelScrollbarMode.Description=Paslėpkite skrolinimo juostą, rodykite minimalų juostą arba visą skrolinimo juostą rodykite strėlėmis.
 SettingsCenter.PanelScrollbarMode.Label=Paskelbinimo juostelė
 SettingsCenter.PanelStrictAutoFilter.Description=Reikalauti tikslaus atitikimo vietoj vienos rašybos klaidos toleravimo filtruojant arba pereinant prie pavadinimo skydelyje. Numatytasis nustatymas išjungtas: trumpos užklausos, pvz., "tes", atitinka ir "destroy".
@@ -2330,3 +2334,5 @@ SettingsCenter.Text.494ca78f7374e46fb2de9ad9f2dbd4aaae89b50b2ca044177a1566a59e06
 SettingsCenter.Text.68a3a5c37c14fdf7456be5f885c24326c82ad174e2d2bedbc2e170af6c8b5fca=Numatytosios terminalo spalvos
 SettingsCenter.Text.2992700d1e314e8faffef85f0038f19aa57bfa63fa16f768c21d64742288d764=Grąžina 16 ANSI spalvų numatytąsias reikšmes ir išvalo terminalo nuosavų spalvų laukus, kad jie imtų temos spalvas. Apply išsaugo pakeitimą, Cancel jo atsisako.
 SettingsCenter.Text.33eda3510e877f36f141cc98c94203e4a3cde63f294d2215bf6d463a4f2be7ae=įveskite spalvą kaip #RRGGBB arba palikite lauką tuščią numatytajai spalvai
+SettingsCenter.SortNumeric.Label=Skaitinis rūšiavimas
+SettingsCenter.SortNumeric.Description=Abiejuose skydeliuose skaitmenų sekas lyginti pagal jų skaitinę vertę.

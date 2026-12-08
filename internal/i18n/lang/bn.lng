@@ -1,3 +1,5 @@
+SettingsCenter.SelectFolders.Description=* দিয়ে নির্বাচন উল্টানোর সময় ফোল্ডারও অন্তর্ভুক্ত করুন। অভিভাবক ডিরেক্টরি .. নির্বাচন করা হবে না।
+SettingsCenter.SelectFolders.Label=ফোল্ডার নির্বাচন করুন
 [Language]
 Name=বাংলা
 Code=bn
@@ -1132,6 +1134,8 @@ SettingsCenter.NavigationMode.Label=প্যানেল নেভিগেশ�
 SettingsCenter.Next=পরবর্তী মিল
 SettingsCenter.PanelAutoFilter.Description=প্যানেলে শুধু Alt চেপে ছেড়ে দিলে একটি ছাঁকনি খোলে, যা টাইপ করা লেখার সঙ্গে না মেলা সারিগুলো লুকিয়ে রাখে; Alt+অক্ষর দ্রুত অনুসন্ধানই থাকে। আবার Alt, Esc বা Enter চাপলে ছাঁকনি বন্ধ হয়, লেখা মুছে ফেললে নয়। Ctrl+Alt+F-ও ছাঁকনি খোলে ও বন্ধ করে, এই বিকল্প বন্ধ থাকলেও এবং যেসব টার্মিনাল শুধু Alt চাপার খবর দেয় না সেখানেও।
 SettingsCenter.PanelAutoFilter.Label=শুধু Alt চাপলে স্বয়ংক্রিয় ছাঁকনি
+SettingsCenter.PanelQuickSearchXLat.Description=দ্রুত অনুসন্ধান বা স্বয়ংক্রিয় ছাঁকনিতে যা টাইপ করেন তা কোনো নাম না পেলে, far2l এর মতো সেটিকে অক্ষর ধরে ধরে অন্য কীবোর্ড লেআউটে চেষ্টা করা হয়, ফলে লেআউট বদলানোর পরেও অনুসন্ধান চলতে থাকে। বাক্সে আপনার টাইপ করা লেখাই থাকে। কঠোর দ্রুত অনুসন্ধান চালু থাকলেও প্রযোজ্য।
+SettingsCenter.PanelQuickSearchXLat.Label=অন্য লেআউটে দ্রুত অনুসন্ধান
 SettingsCenter.PanelScrollbarMode.Description=স্ক্রলবারটি লুকান, একটি ন্যূনতম একটি দেখান, বা তীর দিয়ে সম্পূর্ণ স্ক্রলবার দেখান৷
 SettingsCenter.PanelScrollbarMode.Label=প্যানেল স্ক্রলবার
 SettingsCenter.PanelStrictAutoFilter.Description=প্যানেলে ফিল্টার করার বা নামে যাওয়ার সময় একটি টাইপো সহ্য করার পরিবর্তে সঠিক মিল প্রয়োজন। ডিফল্টরূপে বন্ধ: "tes" এর মতো ছোট প্রশ্নগুলি "destroy" এর সাথেও মেলে।
@@ -2330,3 +2334,5 @@ SettingsCenter.Text.494ca78f7374e46fb2de9ad9f2dbd4aaae89b50b2ca044177a1566a59e06
 SettingsCenter.Text.68a3a5c37c14fdf7456be5f885c24326c82ad174e2d2bedbc2e170af6c8b5fca=টার্মিনালের ডিফল্ট রং
 SettingsCenter.Text.2992700d1e314e8faffef85f0038f19aa57bfa63fa16f768c21d64742288d764=১৬টি ANSI রং ডিফল্টে ফিরিয়ে দেয় এবং টার্মিনালের নিজস্ব রঙের ঘরগুলো খালি করে, যাতে সেগুলো থিমের রং নেয়। Apply পরিবর্তন রাখে, Cancel তা বাতিল করে।
 SettingsCenter.Text.33eda3510e877f36f141cc98c94203e4a3cde63f294d2215bf6d463a4f2be7ae=রঙ #RRGGBB আকারে লিখুন, অথবা ডিফল্ট রঙের জন্য ঘরটি ফাঁকা রাখুন
+SettingsCenter.SortNumeric.Label=সংখ্যাভিত্তিক সাজানো
+SettingsCenter.SortNumeric.Description=দুই প্যানেলেই অঙ্কের ধারাগুলিকে তাদের সংখ্যাগত মান অনুযায়ী তুলনা করুন।

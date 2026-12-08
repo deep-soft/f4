@@ -1,3 +1,5 @@
+SettingsCenter.SelectFolders.Description=Incluir carpetas al invertir la selección con *. La entrada del directorio padre .. nunca se selecciona.
+SettingsCenter.SelectFolders.Label=Seleccionar carpetas
 [Language]
 Name=Español
 Code=es
@@ -1135,6 +1137,8 @@ SettingsCenter.NavigationMode.Label=Panel de navegación
 SettingsCenter.Next=Siguiente coincidencia
 SettingsCenter.PanelAutoFilter.Description=Pulsar y soltar solo Alt en un panel abre un filtro que oculta las filas que no coinciden con lo que escribe; Alt+letra sigue siendo la búsqueda rápida. Otro Alt, Esc o Enter cierran el filtro; borrar el texto no. Ctrl+Alt+F también abre y cierra el filtro, incluso con esta opción desactivada y en terminales que no informan de un Alt solo.
 SettingsCenter.PanelAutoFilter.Label=Autofiltro con una pulsación sola de Alt
+SettingsCenter.PanelQuickSearchXLat.Description=Si lo que escribe en la búsqueda rápida o en el autofiltro no encuentra ningún nombre, se prueba carácter a carácter en la otra distribución del teclado, como hace far2l, de modo que la búsqueda continúa tras cambiar de distribución. En el cuadro queda lo que escribió. También se aplica con la búsqueda rápida estricta.
+SettingsCenter.PanelQuickSearchXLat.Label=Búsqueda rápida en la otra distribución
 SettingsCenter.PanelScrollbarMode.Description=Oculta la barra de desplazamiento, muestra una mínima o muestra la barra de desplazamiento completa con flechas.
 SettingsCenter.PanelScrollbarMode.Label=Barra de desplazamiento del panel
 SettingsCenter.PanelStrictAutoFilter.Description=Requiere una coincidencia exacta en lugar de tolerar un error tipográfico al filtrar o saltar a un nombre en un panel. Desactivado por defecto: consultas cortas como "tes" también coinciden con "destroy".
@@ -2333,3 +2337,5 @@ SettingsCenter.Text.494ca78f7374e46fb2de9ad9f2dbd4aaae89b50b2ca044177a1566a59e06
 SettingsCenter.Text.68a3a5c37c14fdf7456be5f885c24326c82ad174e2d2bedbc2e170af6c8b5fca=Colores predeterminados del terminal
 SettingsCenter.Text.2992700d1e314e8faffef85f0038f19aa57bfa63fa16f768c21d64742288d764=Devuelve los 16 colores ANSI a sus valores predeterminados y vacía los campos de los colores propios del terminal, para que tomen los del tema. Apply conserva el cambio, Cancel lo descarta.
 SettingsCenter.Text.33eda3510e877f36f141cc98c94203e4a3cde63f294d2215bf6d463a4f2be7ae=introduzca un color como #RRGGBB o deje el campo vacío para el valor predeterminado
+SettingsCenter.SortNumeric.Label=Ordenación numérica
+SettingsCenter.SortNumeric.Description=Comparar grupos de dígitos por su valor numérico en ambos paneles.

@@ -1,3 +1,5 @@
+SettingsCenter.SelectFolders.Description=Include folders when inverting the file selection with *. The parent-directory entry is never selected.
+SettingsCenter.SelectFolders.Label=Select folders
 [Language]
 Name=English
 Code=en
@@ -52,6 +54,8 @@ VisRen.NewName=New name
 
 ID3Editor.Menu=ID3 Tag &Editor
 ID3Editor.Command.Edit.Desc=Edit ID3 metadata of the selected MP3 file
+ID3Editor.ConfigMenu=ID3 Tag Editor
+ID3Editor.ConfigDescription=Configure ID3 Tag Editor
 ID3Editor.Title=ID3 Tag Editor
 ID3Editor.LocalOnly=ID3 Tag Editor only supports local files.
 ID3Editor.SelectFile=Select an MP3 file first.
@@ -222,7 +226,7 @@ Elevation.Text=This operation needs administrator rights. If you agree, Windows 
 Elevation.Continue=&Continue as administrator
 Elevation.Remember=&Do not ask again until f4 exits
 
-MakeFolder.Title= Create Folder
+MakeFolder.Title= Make folder
 MakeFolder.Prompt=Create the &folder:
 
 Delete.Title= Delete
@@ -425,6 +429,8 @@ Action.Panel.FastFind.Previous=Quick search: previous match
 Action.Panel.FastFind.Previous.Desc=Move the cursor to the previous name that matches the quick search
 Action.Panel.FastFind.Anywhere=Quick search: match anywhere
 Action.Panel.FastFind.Anywhere.Desc=Switch the quick search between the start of a name and anywhere in it
+Action.Panel.FastFind.Clear=Quick search: clear
+Action.Panel.FastFind.Clear.Desc=Erase the text of the quick search or the autofilter
 Action.Panel.AutoFilter.ToggleExact=Autofilter: exact match
 Action.Panel.AutoFilter.ToggleExact.Desc=Turn the exact match of the autofilter on or off
 Action.Panel.AltPanelCopy=Copy line
@@ -665,6 +671,10 @@ Action.Viewer.Quit=E&xit
 Action.Viewer.Quit.Desc=Close viewer
 Action.Viewer.WrapMode=&Wrap
 Action.Viewer.WrapMode.Desc=Toggle word wrap
+Action.Viewer.ScrollLeft=&Scroll left
+Action.Viewer.ScrollLeft.Desc=Scroll text to the left when word wrap is disabled
+Action.Viewer.ScrollRight=Scroll &right
+Action.Viewer.ScrollRight.Desc=Scroll text to the right when word wrap is disabled
 Action.Viewer.HexMode=&Hex
 Action.Viewer.HexMode.Desc=Toggle hex view
 Action.Viewer.MarkdownFormatted=&Markdown
@@ -730,6 +740,8 @@ Action.Panel.DeselectCurrentExtension=Deselect current e&xtension
 Action.Panel.DeselectCurrentExtension.Desc=Deselect files with the current extension, or all folders
 Action.Panel.InvertSelection=&Invert selection
 Action.Panel.InvertSelection.Desc=Invert file selection
+Action.Panel.InvertSelectionAll=&Invert files and folders
+Action.Panel.InvertSelectionAll.Desc=Invert files and folders regardless of the Select folders setting
 Action.Panel.RestoreSelection=&Restore selection
 Action.Panel.RestoreSelection.Desc=Swap with the previous selection snapshot
 Action.Panel.SelectFromClipboard=Select from &clipboard
@@ -1256,6 +1268,7 @@ Link.Type=Link &type:
 Link.TypeSymlink=Symbolic link
 Link.TypeJunction=Directory junction
 Link.TypeHardlink=Hard link
+Link.Relative=Relative target (symbolic links)
 Link.Btn=&Create link
 
 SymlinkEdit.Title= Edit symbolic link
@@ -1410,6 +1423,8 @@ Menu.Viewer.Search=&Search
 Menu.Viewer.Options=&Options
 Menu.Shell.Files=&Files
 Menu.Shell.Commands=&Commands
+Menu.Shell.Plugins=&Plugins
+Menu.Shell.Windows=&Windows
 Menu.Shell.Commands.History=&History
 Menu.Shell.Commands.Navigation=Na&vigation
 Menu.Shell.Commands.Paths=Copy &path or name
@@ -3347,6 +3362,8 @@ SettingsCenter.NavigationMode.Label=Panel navigation
 SettingsCenter.Next=Next match
 SettingsCenter.PanelAutoFilter.Description=Pressing and releasing Alt on its own in a panel opens a filter that hides the rows not matching what you type; Alt+letter stays the quick search. Alt again, Esc or Enter closes the filter; erasing the text does not. Ctrl+Alt+F opens and closes the filter too, even with this option off and in terminals that do not report a lone Alt.
 SettingsCenter.PanelAutoFilter.Label=Autofilter on a lone Alt press
+SettingsCenter.PanelQuickSearchXLat.Description=When what you type in the quick search or the autofilter finds no name, try it in the other keyboard layout, one character at a time, as far2l does, so the search goes on after a layout switch. The box keeps what you typed. Applies with Strict quick search too.
+SettingsCenter.PanelQuickSearchXLat.Label=Quick search in the other layout
 SettingsCenter.PanelScrollbarMode.Description=Hide the scrollbar, show a minimal one, or show the full scrollbar with arrows.
 SettingsCenter.PanelScrollbarMode.Label=Panel scrollbar
 SettingsCenter.PanelStrictAutoFilter.Description=Require an exact match instead of tolerating one typo when filtering or jumping to a name in a panel. Off by default: short queries like "tes" also match "destroy".
@@ -4546,6 +4563,8 @@ SettingsCenter.Text.494ca78f7374e46fb2de9ad9f2dbd4aaae89b50b2ca044177a1566a59e06
 SettingsCenter.Text.68a3a5c37c14fdf7456be5f885c24326c82ad174e2d2bedbc2e170af6c8b5fca=Default terminal colors
 SettingsCenter.Text.2992700d1e314e8faffef85f0038f19aa57bfa63fa16f768c21d64742288d764=Put the 16 ANSI colors back to their defaults and empty the fields of the terminal's own colors, so that they take the theme's. Apply keeps the change, Cancel drops it.
 SettingsCenter.Text.33eda3510e877f36f141cc98c94203e4a3cde63f294d2215bf6d463a4f2be7ae=enter a color as #RRGGBB, or leave the field empty for the default
+SettingsCenter.SortNumeric.Label=Numeric sort
+SettingsCenter.SortNumeric.Description=Compare digit runs by their numeric value in both panels.
 
 Group.Menu=Group by…
 Group.Menu.Desc=Show panel grouping modes

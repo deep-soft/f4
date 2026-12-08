@@ -68,9 +68,12 @@ type TerminalView struct {
 	// Скроллинг истории (визуальный ряд)
 	ScrollTopRow int
 
-	Title                 string
-	Win32InputMode        bool
-	BracketedPasteMode    bool
+	Title              string
+	Win32InputMode     bool
+	BracketedPasteMode bool
+	// FocusReportingMode is DECSET 1004: the program wants CSI I / CSI O when
+	// the window gains / loses focus (FocusReport).
+	FocusReportingMode    bool
 	ApplicationCursorKeys bool
 	// KittyFlags is written by the ansi-parsing goroutine (handleCSI in
 	// ansi.go, on the local shell's PTY read loop -- see InitPTY in
@@ -82,6 +85,13 @@ type TerminalView struct {
 	// cross-goroutine flags (syncEchoTracked/syncEchoArms in ansi.go).
 	KittyFlags      atomic.Int32
 	KittyFlagsStack []int
+	// far2lExtensionsOn is set by the child terminal program's far2l1/far2l0
+	// requests and will gate far2l input encoding. It is atomic because the ANSI
+	// parser and input handling run on different goroutines.
+	far2lExtensionsOn atomic.Bool
+	// far2lCompactInput is negotiated by the child's far2l:x request and has
+	// the same parser/input-goroutine ownership as far2lExtensionsOn.
+	far2lCompactInput atomic.Bool
 	// kittyBeforeCommand and kittyCommandRunning scope the shell's own kitty
 	// flags to its prompt: they hold the flags in force when a command started
 	// (OSC 133;C) so that the command runs with none and the shell gets them
@@ -1901,8 +1911,11 @@ func (tv *TerminalView) ResetKeyboardProtocols() {
 	tv.mu.Lock()
 	defer tv.mu.Unlock()
 	tv.Win32InputMode = false
+	tv.FocusReportingMode = false
 	tv.KittyFlags.Store(0)
 	tv.kittyCommandRunning.Store(false)
+	tv.far2lExtensionsOn.Store(false)
+	tv.far2lCompactInput.Store(false)
 	tv.ApplicationCursorKeys = false
 }
 
@@ -1961,10 +1974,13 @@ func (tv *TerminalView) HandleFar2lAPC(s string) {
 	s = s[idx:]
 
 	if s == "far2l1" {
+		tv.far2lExtensionsOn.Store(true)
 		if tv.Pty != nil {
 			_, _ = tv.Pty.Write([]byte("\x1b_far2lok\x07"))
 		}
 	} else if s == "far2l0" {
+		tv.far2lExtensionsOn.Store(false)
+		tv.far2lCompactInput.Store(false)
 		// Switching the extensions off revokes every drop offer (§ 12 of
 		// the DnD specification).
 		tv.dndReset()
@@ -2131,6 +2147,7 @@ func (tv *TerminalView) HandleOSC133(payload string) {
 	} else if payload == "D" || strings.HasPrefix(payload, "D;") {
 		// Whatever the command left switched on is dropped, and the shell's
 		// own flags come back for its prompt.
+		tv.far2lExtensionsOn.Store(false)
 		if tv.kittyCommandRunning.Swap(false) {
 			tv.KittyFlags.Store(tv.kittyBeforeCommand.Load())
 		}
@@ -2311,12 +2328,13 @@ func (tv *TerminalView) ProcessFar2lInteract(data []byte) {
 		for i := 0; i < 12; i++ {
 			state := stk.PopU8()
 			if state != 0 {
-				_ = stk.PopString() // Just pop, we can ignore it for now or implement KeyBar update
+				_ = stk.PopString() // f4 does not display far2l titles in its key bar.
 			}
 		}
-		reply.PushU8(1)
+		reply.PushU8(0) // The titles are not displayed; report false.
 	case 'x': // Extra features
 		feats := stk.PopU64()
+		tv.far2lCompactInput.Store(tv.far2lExtensionsOn.Load() && feats&far2lFeatCompactInput != 0)
 		if feats&2 != 0 { // FARTTY_FEAT_TERMINAL_SIZE
 			tv.SendFar2lTerminalSize()
 		}

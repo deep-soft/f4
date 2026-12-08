@@ -44,6 +44,7 @@ Panel.DeselectAllFiles
 Panel.SelectCurrentExtension
 Panel.DeselectCurrentExtension
 Panel.InvertSelection
+Panel.InvertSelectionAll
 Panel.RestoreSelection
 Panel.SelectFromClipboard
 Panel.SelectNavigation
@@ -91,7 +92,6 @@ Panel.CopySelectedNames
 Panel.CopySelectedPaths
 Panel.CopySelectedRealPaths
 Panel.SortUseGroups
-Panel.SortNumeric
 Panel.SortSelectedFirst
 Panel.SortMenu
 Panel.GroupMenu
@@ -265,6 +265,8 @@ Viewer.Reload
 Viewer.ToggleHighlighting
 Viewer.Quit
 Viewer.WrapMode
+Viewer.ScrollLeft
+Viewer.ScrollRight
 Viewer.HexMode
 Viewer.MarkdownFormatted
 Viewer.DisasmMode
@@ -301,7 +303,6 @@ Panel.Left.SortByTime
 Panel.Left.SortBySize
 Panel.Left.SortUnsorted
 Panel.Left.SortUseGroups
-Panel.Left.SortNumeric
 Panel.Left.SortSelectedFirst
 Panel.Left.GroupMenu
 AI.Left.ViewContext
@@ -324,7 +325,6 @@ Panel.Right.SortByTime
 Panel.Right.SortBySize
 Panel.Right.SortUnsorted
 Panel.Right.SortUseGroups
-Panel.Right.SortNumeric
 Panel.Right.SortSelectedFirst
 Panel.Right.GroupMenu
 AI.Right.ViewContext
@@ -365,6 +365,7 @@ CommandLine.SelectWordRight
 Panel.FastFind.Next
 Panel.FastFind.Previous
 Panel.FastFind.Anywhere
+Panel.FastFind.Clear
 Panel.AutoFilter.ToggleExact
 TempPanel.ShowOnPassive
 Panel.AltPanelCopy

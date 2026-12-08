@@ -1,6 +1,8 @@
 package panel
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -42,9 +44,17 @@ func tickFixture(t *testing.T, shown bool) (*playerSession, *tickEngine, *Panels
 	eng := &tickEngine{}
 	s := newPlayerSession(eng)
 	t.Cleanup(s.end)
-	s.root.insertChild(-1, &playlistItem{Name: "a", Path: "/a.mp3"})
-	s.root.insertChild(-1, &playlistItem{Name: "b", Path: "/b.mp3"})
-	if !s.playRelative(+1) || eng.path != "/a.mp3" || !eng.playing {
+	dir := t.TempDir()
+	aPath := filepath.Join(dir, "a.mp3")
+	bPath := filepath.Join(dir, "b.mp3")
+	for _, path := range []string{aPath, bPath} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.root.insertChild(-1, &playlistItem{Name: "a", Path: aPath})
+	s.root.insertChild(-1, &playlistItem{Name: "b", Path: bPath})
+	if !s.playRelative(+1) || eng.path != aPath || !eng.playing {
 		t.Fatalf("the first track did not start: %+v", *eng)
 	}
 	if shown {
@@ -60,6 +70,29 @@ func redrawRequested() bool {
 		return true
 	default:
 		return false
+	}
+}
+
+func TestMusicCommandRoutesTransportControlsToActiveSession(t *testing.T) {
+	s, eng, _ := tickFixture(t, false)
+	previous := activePlayerSession
+	activePlayerSession = s
+	t.Cleanup(func() { activePlayerSession = previous })
+
+	if !MusicCommand(PlayerPlayPause) || eng.playing {
+		t.Fatalf("play/pause command: playing=%v", eng.playing)
+	}
+	if !MusicCommand(PlayerNext) || eng.path != s.root.Children[1].Path || !eng.playing {
+		t.Fatalf("next command: engine=%+v", *eng)
+	}
+	if !MusicCommand(PlayerPrevious) || eng.path != s.root.Children[0].Path || !eng.playing {
+		t.Fatalf("previous command: engine=%+v", *eng)
+	}
+	if !MusicCommand(PlayerStop) || eng.IsLoaded() {
+		t.Fatalf("stop command: engine=%+v", *eng)
+	}
+	if MusicCommand(PlayerVolumeUp) {
+		t.Fatal("unsupported system command was accepted")
 	}
 }
 
@@ -111,12 +144,39 @@ func TestPlayerTickMovesOnFromATrackThatEnded(t *testing.T) {
 		t.Fatal("a track that ended does not tick, so the next one never starts")
 	}
 	s.step()
-	if redrawn := redrawRequested(); eng.path != "/b.mp3" || !eng.playing || !redrawn {
+	if redrawn := redrawRequested(); filepath.Base(eng.path) != "b.mp3" || !eng.playing || !redrawn {
 		t.Fatalf("after a's end: engine %+v, redraw=%v; want b playing and a redraw", *eng, redrawn)
 	}
 	eng.playing, eng.finished = false, true
 	s.step()
 	if eng.loaded || !redrawRequested() {
 		t.Fatalf("after the last track's end: engine %+v; want it stopped and a redraw", *eng)
+	}
+}
+
+func TestPlayerNextSkipsPlaylistFilesThatWereRemoved(t *testing.T) {
+	dir := t.TempDir()
+	currentPath := filepath.Join(dir, "current.mp3")
+	nextPath := filepath.Join(dir, "next.mp3")
+	if err := os.WriteFile(currentPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nextPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := newPlayerSession(&tickEngine{})
+	t.Cleanup(s.end)
+	current := &playlistItem{Name: "current", Path: currentPath}
+	s.root.insertChild(-1, current)
+	s.root.insertChild(-1, &playlistItem{Name: "removed", Path: filepath.Join(dir, "removed.mp3")})
+	next := &playlistItem{Name: "next", Path: nextPath}
+	s.root.insertChild(-1, next)
+	if !s.playItem(current) {
+		t.Fatal("could not start the current track")
+	}
+
+	if !s.playRelative(+1) || s.current != next || s.Engine.(*tickEngine).path != nextPath {
+		t.Fatalf("Next did not skip the removed file: current=%v engine=%+v", s.current, *s.Engine.(*tickEngine))
 	}
 }

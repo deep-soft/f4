@@ -3270,6 +3270,9 @@ func TestFileSystemPanel_MaskSelection(t *testing.T) {
 }
 
 func TestFileSystemPanel_InvertFileSelectionLeavesFoldersAlone(t *testing.T) {
+	wasSelectFolders := config.App.SelectFolders
+	config.App.SelectFolders = false
+	t.Cleanup(func() { config.App.SelectFolders = wasSelectFolders })
 	fp := &FileSystemPanel{
 		Table: vtui.NewTable(0, 0, 10, 10, nil),
 		Entries: []*FileEntry{
@@ -3291,6 +3294,34 @@ func TestFileSystemPanel_InvertFileSelectionLeavesFoldersAlone(t *testing.T) {
 	}
 	if selectedByName["selected.txt"] || !selectedByName["plain.txt"] {
 		t.Fatal("inverting file selection must toggle files")
+	}
+}
+
+func TestFileSystemPanel_InvertFileSelectionCanIncludeFolders(t *testing.T) {
+	wasSelectFolders := config.App.SelectFolders
+	config.App.SelectFolders = true
+	t.Cleanup(func() { config.App.SelectFolders = wasSelectFolders })
+	fp := &FileSystemPanel{
+		Table: vtui.NewTable(0, 0, 10, 10, nil),
+		Entries: []*FileEntry{
+			{VFSItem: vfs.VFSItem{Name: "..", IsDir: true}},
+			{VFSItem: vfs.VFSItem{Name: "folder", IsDir: true}},
+			{VFSItem: vfs.VFSItem{Name: "selected.txt"}, Selected: true},
+			{VFSItem: vfs.VFSItem{Name: "plain.txt"}},
+		},
+	}
+
+	fp.InvertFileSelection()
+
+	selectedByName := make(map[string]bool, len(fp.Entries))
+	for _, entry := range fp.Entries {
+		selectedByName[entry.Name] = entry.Selected
+	}
+	if selectedByName[".."] || !selectedByName["folder"] {
+		t.Fatal("folder-inclusive inversion must toggle folders but never the parent entry")
+	}
+	if selectedByName["selected.txt"] || !selectedByName["plain.txt"] {
+		t.Fatal("folder-inclusive inversion must still toggle files")
 	}
 }
 
@@ -3508,10 +3539,39 @@ func TestFileSystemPanel_Sorting(t *testing.T) {
 	waitForLoad(t, fp)
 }
 
+func TestFileSystemPanel_SortExtSortsDirectoriesByName(t *testing.T) {
+	vtui.FrameManager.Init(vtui.NewSilentScreenBuf())
+	fp := NewFileSystemPanel(0, 0, 80, 24, vfs.NewOSVFS(t.TempDir()))
+	waitForLoad(t, fp)
+
+	fp.Entries = []*FileEntry{
+		{VFSItem: vfs.VFSItem{Name: "..", IsDir: true}},
+		{VFSItem: vfs.VFSItem{Name: "zeta.a", IsDir: true}},
+		{VFSItem: vfs.VFSItem{Name: "alpha.z", IsDir: true}},
+		{VFSItem: vfs.VFSItem{Name: "zeta.txt"}},
+		{VFSItem: vfs.VFSItem{Name: "alpha.exe"}},
+	}
+
+	fp.SortMode = SortExt
+	fp.SortReverse = false
+	fp.SortEntries()
+
+	got := make([]string, len(fp.Entries))
+	for i, entry := range fp.Entries {
+		got[i] = entry.Name
+	}
+	want := []string{"..", "alpha.z", "zeta.a", "alpha.exe", "zeta.txt"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("SortExt entries = %v, want directories sorted by name and files by extension: %v", got, want)
+	}
+}
+
 // TestFileSystemPanel_SortNumeric covers f4#1471: with SortNumeric on, name
 // sort must treat the leading track number as a number ("2" before "10")
 // instead of comparing it as plain text ("10" before "2").
 func TestFileSystemPanel_SortNumeric(t *testing.T) {
+	wasSortNumeric := config.App.SortNumeric
+	t.Cleanup(func() { config.App.SortNumeric = wasSortNumeric })
 	vtui.FrameManager.Init(vtui.NewSilentScreenBuf())
 	v := vfs.NewOSVFS(t.TempDir())
 	fp := NewFileSystemPanel(0, 0, 80, 24, v)
@@ -3526,7 +3586,7 @@ func TestFileSystemPanel_SortNumeric(t *testing.T) {
 
 	fp.SortMode = SortName
 	fp.SortReverse = false
-	fp.SortNumeric = false
+	config.App.SortNumeric = false
 	fp.SortEntries()
 	// Plain text order does not know "10" is bigger than "2" — that is
 	// precisely the bug reported in f4#1471.
@@ -3540,32 +3600,36 @@ func TestFileSystemPanel_SortNumeric(t *testing.T) {
 		&FileEntry{VFSItem: vfs.VFSItem{Name: "1"}},
 		&FileEntry{VFSItem: vfs.VFSItem{Name: "!Backup"}},
 		&FileEntry{VFSItem: vfs.VFSItem{Name: "_1"}},
+		&FileEntry{VFSItem: vfs.VFSItem{Name: "!"}},
+		&FileEntry{VFSItem: vfs.VFSItem{Name: "\""}},
+		&FileEntry{VFSItem: vfs.VFSItem{Name: "#"}},
+		&FileEntry{VFSItem: vfs.VFSItem{Name: "$"}},
+		&FileEntry{VFSItem: vfs.VFSItem{Name: "%"}},
+		&FileEntry{VFSItem: vfs.VFSItem{Name: "&"}},
 	)
-	fp.SortNumeric = true
+	config.App.SortNumeric = true
 	fp.SortEntries()
 	gotNumeric := make([]string, len(fp.Entries)-1)
 	for i, entry := range fp.Entries[1:] {
 		gotNumeric[i] = entry.Name
 	}
-	wantNumeric = []string{"_1", "!Backup", "1", "1.Track_1", "2.Track_2", "10.Track_10"}
+	wantNumeric = []string{"!", "!Backup", "\"", "#", "$", "%", "&", "_1", "1", "1.Track_1", "2.Track_2", "10.Track_10"}
 	if !reflect.DeepEqual(gotNumeric, wantNumeric) {
 		t.Fatalf("numeric name sort = %v, want %v", gotNumeric, wantNumeric)
 	}
 
-	// SetSortNumeric/ToggleSortNumeric flip the flag the same way the
-	// UseSortGroups setters do, and are a no-op on a nil panel.
-	var nilPanel *FileSystemPanel
-	nilPanel.SetSortNumeric(true)
-	nilPanel.ToggleSortNumeric()
+	// The File listing preference applies to every panel.
+	config.App.SortNumeric = true
+	fp.SortEntries()
+	gotNumeric = make([]string, len(fp.Entries)-1)
+	for i, entry := range fp.Entries[1:] {
+		gotNumeric[i] = entry.Name
+	}
+	if !reflect.DeepEqual(gotNumeric, wantNumeric) {
+		t.Fatalf("global numeric name sort = %v, want %v", gotNumeric, wantNumeric)
+	}
+	config.App.SortNumeric = false
 
-	fp.SetSortNumeric(false)
-	if fp.SortNumeric {
-		t.Error("SetSortNumeric(false) left SortNumeric set")
-	}
-	fp.ToggleSortNumeric()
-	if !fp.SortNumeric {
-		t.Error("ToggleSortNumeric did not turn numeric sort on")
-	}
 }
 
 // Shift+F12 (f4 selected-first): marked entries sort ahead of unmarked ones,

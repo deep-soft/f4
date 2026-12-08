@@ -1,3 +1,5 @@
+SettingsCenter.SelectFolders.Description=* ile seçimi tersine çevirirken klasörleri de dahil et. Üst dizin .. girdisi hiçbir zaman seçilmez.
+SettingsCenter.SelectFolders.Label=Klasörleri seç
 [Language]
 Name=Türkçe
 Code=tr
@@ -1132,6 +1134,8 @@ SettingsCenter.NavigationMode.Label=Panel navigasyonu
 SettingsCenter.Next=Sonraki eşleşme
 SettingsCenter.PanelAutoFilter.Description=Panelde yalnızca Alt tuşuna basıp bırakmak, yazdığınızla eşleşmeyen satırları gizleyen bir filtre açar; Alt+harf hızlı arama olarak kalır. Filtreyi yeniden Alt, Esc veya Enter kapatır, metni silmek kapatmaz. Ctrl+Alt+F de filtreyi açar ve kapatır; bu seçenek kapalıyken ve tek Alt bildirmeyen terminallerde de çalışır.
 SettingsCenter.PanelAutoFilter.Label=Tek Alt basışıyla otomatik filtre
+SettingsCenter.PanelQuickSearchXLat.Description=Hızlı aramaya veya otomatik filtreye yazdığınız metin hiçbir ad bulamazsa, far2l gibi karakter karakter diğer klavye düzeninde denenir; böylece düzen değiştirildikten sonra da arama sürer. Kutuda yazdığınız kalır. Sıkı hızlı aramada da geçerlidir.
+SettingsCenter.PanelQuickSearchXLat.Label=Diğer klavye düzeninde hızlı arama
 SettingsCenter.PanelScrollbarMode.Description=Scrollbar'ı gizle, en az birini göster veya tüm scrollbar'ı oklarla göster.
 SettingsCenter.PanelScrollbarMode.Label=Panel kaydırma çubuğu
 SettingsCenter.PanelStrictAutoFilter.Description=Panelde filtrelerken veya bir ada atlarken bir yazım hatasına izin vermek yerine tam eşleşme gerektirir. Varsayılan olarak kapalıdır: "tes" gibi kısa sorgular "destroy" ile de eşleşir.
@@ -2330,3 +2334,5 @@ SettingsCenter.Text.494ca78f7374e46fb2de9ad9f2dbd4aaae89b50b2ca044177a1566a59e06
 SettingsCenter.Text.68a3a5c37c14fdf7456be5f885c24326c82ad174e2d2bedbc2e170af6c8b5fca=Varsayılan terminal renkleri
 SettingsCenter.Text.2992700d1e314e8faffef85f0038f19aa57bfa63fa16f768c21d64742288d764=16 ANSI rengini varsayılanlarına döndürür ve terminalin kendi renk alanlarını boşaltır, böylece temanın renklerini alırlar. Apply değişikliği korur, Cancel vazgeçer.
 SettingsCenter.Text.33eda3510e877f36f141cc98c94203e4a3cde63f294d2215bf6d463a4f2be7ae=rengi #RRGGBB olarak girin veya varsayılan renk için alanı boş bırakın
+SettingsCenter.SortNumeric.Label=Sayısal sıralama
+SettingsCenter.SortNumeric.Description=Her iki paneldeki rakam dizilerini sayısal değerlerine göre karşılaştır.

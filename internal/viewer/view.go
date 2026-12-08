@@ -1,6 +1,7 @@
 package viewer
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"github.com/unxed/f4/internal/i18n"
 	"github.com/unxed/f4/internal/numeric"
 	"github.com/unxed/f4/internal/piecetable"
+	"github.com/unxed/f4/internal/textlayout"
 	"github.com/unxed/f4/internal/theme"
 	"github.com/unxed/f4/internal/wheel"
 	"github.com/unxed/f4/vfs"
@@ -50,6 +52,8 @@ type ViewerView struct {
 	HexAuto    bool
 	DecodeMode bool
 	WrapMode   bool
+	// LeftColumn is the horizontal text offset used while wrapping is disabled.
+	LeftColumn int
 	// AnsiMode draws the colour sequences of terminal output (SGR) as colours
 	// instead of showing them as text (f4#1705); see ansi.go.
 	AnsiMode bool
@@ -58,8 +62,21 @@ type ViewerView struct {
 	DisasmMode int
 	TopOffset  int64 // Current byte offset of the first visible line
 
+	selectionAnchor   int64
+	selectionCurrent  int64
+	selectionActive   bool
+	selectionDragging bool
+	OnCopySelection   func(string)
+
 	// ansiCache keeps the last ansiStateAt result (see ansi.go).
 	ansiCache ansiStateCache
+	// ansiScan is the background scan that is filling ansiCache, if any.
+	ansiScan *ansiScan
+	// lineEndCache and lineEndScan keep long-line lookahead out of the display
+	// cache and off the UI thread.
+	lineEndCache lineEndCache
+	lineEndScan  *lineEndScan
+	lineMoveScan *lineMoveScan
 
 	// For Text mode: offsets of lines currently on screen
 	lineOffsets         []int64
@@ -696,6 +713,10 @@ func (vv *ViewerView) rowReadSize(width int) int {
 }
 
 func (vv *ViewerView) renderText(scr *vtui.ScreenBuf, width, contentHeight int) {
+	layoutWidth := width
+	if !vv.WrapMode {
+		layoutWidth += vv.LeftColumn
+	}
 
 	currOffset := vv.TopOffset
 	// Highlighting follows logical lines: lineStart is where the line of the
@@ -710,7 +731,7 @@ func (vv *ViewerView) renderText(scr *vtui.ScreenBuf, width, contentHeight int) 
 	ansiState := attr
 	if vv.AnsiMode && vv.TopOffset > 0 {
 		// A window that opens mid-file continues the colours above it.
-		ansiState = vv.ansiStateAt(vv.TopOffset, attr)
+		ansiState, _ = vv.ansiStateAt(vv.TopOffset, attr)
 	}
 	var hlLines []WindowLine
 	hlTexts := map[int64]string{}
@@ -732,7 +753,7 @@ func (vv *ViewerView) renderText(scr *vtui.ScreenBuf, width, contentHeight int) 
 
 		// Read a generous chunk to handle wrapping. The row helper keeps
 		// combining sequences and script conjuncts atomic.
-		data, err := vv.Backend.ReadAt(currOffset, vv.rowReadSize(width))
+		data, err := vv.Backend.ReadAt(currOffset, vv.rowReadSize(layoutWidth))
 		if err == piecetable.ErrLoading {
 			vv.visibleURLRows = append(vv.visibleURLRows, nil)
 			scr.Write(vv.X1, vv.Y1+1+y, vtui.StringToCharInfo(" [ Loading... ] ", attr))
@@ -752,14 +773,14 @@ func (vv *ViewerView) renderText(scr *vtui.ScreenBuf, width, contentHeight int) 
 		if config.App.EditorTabSize > 0 {
 			tabSize = config.App.EditorTabSize
 		}
-		row := layoutViewerTextRowANSI(data, width, tabSize, vv.WrapMode, vv.AnsiMode)
+		row := layoutViewerTextRowANSI(data, layoutWidth, tabSize, vv.WrapMode, vv.AnsiMode)
 
 		// Build []vtui.CharInfo for the line
 		var cellByteOffsets []int
 		if vv.AnsiMode {
-			vv.rowCells, cellByteOffsets = ansiRowCells(data[:row.textLen], attr, &ansiState, tabSize, width)
+			vv.rowCells, cellByteOffsets = ansiRowCells(data[:row.textLen], attr, &ansiState, tabSize, layoutWidth)
 		} else {
-			vv.rowCells, cellByteOffsets = viewerTextCells(string(data[:row.textLen]), attr, tabSize, width)
+			vv.rowCells, cellByteOffsets = viewerTextCells(string(data[:row.textLen]), attr, tabSize, layoutWidth)
 		}
 		if hlOK {
 			text, seen := hlTexts[lineStart]
@@ -795,6 +816,28 @@ func (vv *ViewerView) renderText(scr *vtui.ScreenBuf, width, contentHeight int) 
 				)
 			}
 		}
+		vv.applyTextSelection(vv.rowCells, cellByteOffsets, currOffset)
+		if !vv.WrapMode && vv.LeftColumn > 0 {
+			start := vv.LeftColumn
+			end := start + width
+			if start > len(vv.rowCells) {
+				vv.rowCells = vv.rowCells[:0]
+			} else {
+				if end > len(vv.rowCells) {
+					end = len(vv.rowCells)
+				}
+				vv.rowCells = vv.rowCells[start:end]
+			}
+			if start > len(cellByteOffsets) {
+				cellByteOffsets = cellByteOffsets[:0]
+			} else {
+				end := start + width
+				if end > len(cellByteOffsets) {
+					end = len(cellByteOffsets)
+				}
+				cellByteOffsets = cellByteOffsets[start:end]
+			}
+		}
 
 		rowLinks := urlCellRanges(string(data[:row.textLen]), cellByteOffsets)
 		ApplyURLHoverAttr(vv.rowCells, rowLinks, vv.hoverURL)
@@ -803,27 +846,13 @@ func (vv *ViewerView) renderText(scr *vtui.ScreenBuf, width, contentHeight int) 
 		currOffset += int64(row.lineLen)
 
 		if !row.foundNewline && !vv.WrapMode {
-			// In no-wrap mode, we must consume until the actual newline
-			tempOff := currOffset
-			for {
-				b, err := vv.Backend.ReadAt(tempOff, 1024)
-				if err != nil || len(b) == 0 {
-					break
-				}
-				found := false
-				for i, char := range b {
-					if char == '\n' {
-						tempOff += int64(i + 1)
-						found = true
-						break
-					}
-				}
-				if found {
-					break
-				}
-				tempOff += int64(len(b))
+			// A long logical line can exceed the single display-cache window.
+			// Scan it asynchronously without evicting the row currently on screen.
+			lineEnd, ready := vv.lineEndAt(currOffset)
+			if !ready {
+				break
 			}
-			currOffset = tempOff
+			currOffset = lineEnd
 		}
 		if row.foundNewline || !vv.WrapMode {
 			lineStart = currOffset
@@ -844,6 +873,12 @@ func (vv *ViewerView) ProcessKey(e *vtinput.InputEvent) bool {
 	}
 
 	ctrl := (e.ControlKeyState & (vtinput.LeftCtrlPressed | vtinput.RightCtrlPressed)) != 0
+	if e.VirtualKeyCode == vtinput.VK_INSERT && ctrl && vv.selectionActive {
+		if vv.OnCopySelection != nil {
+			vv.OnCopySelection(vv.SelectedText())
+		}
+		return true
+	}
 	alt := (e.ControlKeyState & (vtinput.LeftAltPressed | vtinput.RightAltPressed)) != 0
 	if e.VirtualKeyCode == vtinput.VK_TAB && ctrl {
 		return false
@@ -896,6 +931,8 @@ func (vv *ViewerView) ProcessKey(e *vtinput.InputEvent) bool {
 			vv.TopOffset -= 1
 		} else if vv.HexMode {
 			vv.TopOffset -= step
+		} else if !vv.WrapMode {
+			vv.moveUpRows(1)
 		} else {
 			vv.TopOffset = vv.Backend.FindLineStart(vv.TopOffset - 1)
 		}
@@ -931,7 +968,9 @@ func (vv *ViewerView) ProcessKey(e *vtinput.InputEvent) bool {
 		} else if vv.HexMode {
 			vv.TopOffset -= step * contentHeight
 		} else {
-			if !vv.pageUpWrappedText(contentHeight) {
+			if !vv.WrapMode {
+				vv.moveUpRows(contentHeight)
+			} else if !vv.pageUpWrappedText(contentHeight) {
 				for i := 0; i < int(contentHeight); i++ {
 					vv.TopOffset = vv.Backend.FindLineStart(vv.TopOffset - 1)
 				}
@@ -966,6 +1005,38 @@ func (vv *ViewerView) ProcessKey(e *vtinput.InputEvent) bool {
 	}
 
 	return false
+}
+
+// ScrollHorizontal moves unwrapped text by columns or by one viewport.
+func (vv *ViewerView) ScrollHorizontal(step int, page bool) {
+	if vv.WrapMode || vv.HexMode || vv.DecodeMode {
+		return
+	}
+	if step == 0 {
+		return
+	}
+	width := vv.X2 - vv.X1
+	if width < 1 {
+		width = 1
+	}
+	if vv.ScrollBar != nil {
+		width--
+	}
+	next := vv.LeftColumn + step
+	if page {
+		next = vv.LeftColumn + step*width
+	}
+	if next < 0 {
+		next = 0
+	}
+	if next > 65536 {
+		next = 65536
+	}
+	if next != vv.LeftColumn {
+		vv.LeftColumn = next
+		vv.hoverURL = ""
+		vtui.FrameManager.Redraw()
+	}
 }
 
 // AskGoto prompts for a position. In text mode that is a line number, which
@@ -1031,37 +1102,40 @@ func (vv *ViewerView) gotoPosition(n int64) {
 		})
 	})
 }
+
+// tailRowData is the part of rest that jumpToEnd lays out as one row. Laying a
+// row out strips the ANSI sequences of everything it is given and allocates a
+// map of its bytes, so handing it the whole remainder of the 64 KiB read made
+// the cost of Ctrl+End, and of opening the terminal log at its end, grow with
+// rows times window: a large log of short lines kept the viewer on
+// "Loading..." for minutes (unxed/f4#2268). A wrapped row needs at most rowRead
+// bytes; an unwrapped one is a single line, so the data stops at its newline.
+func tailRowData(rest []byte, wrap bool, rowRead int) []byte {
+	if wrap {
+		if rowRead < len(rest) {
+			return rest[:rowRead]
+		}
+		return rest
+	}
+	if nl := bytes.IndexByte(rest, '\n'); nl >= 0 {
+		return rest[:nl+1]
+	}
+	return rest
+}
+
 func (vv *ViewerView) jumpToEnd() {
 	// End has to mean the end of the file as it is now, not as it was when
 	// the viewer opened it. That is what mc does, and it makes End the manual
 	// way to catch up with a growing log even where the automatic follow does
 	// not apply -- after scrolling up, say, or on a file system whose handles
 	// cannot re-measure themselves.
-	if vv.Backend != nil {
-		vv.Backend.Refresh(context.Background())
-		// The end about to be shown is the end as measured now, so this size
-		// is known and DisplayObject has nothing left to follow.
-		vv.lastKnownSize = vv.Backend.Size()
+	backend := vv.Backend
+	if backend == nil {
+		return
 	}
 
 	contentHeight := int64(vv.Y2 - vv.Y1)
-	if vv.HexMode {
-		if vv.Backend.Size() == 0 {
-			vv.TopOffset = 0
-		} else {
-			lastLineOffset := (vv.Backend.Size() - 1) &^ 0xF
-			vv.TopOffset = lastLineOffset - (contentHeight-1)*16
-			if vv.TopOffset < 0 {
-				vv.TopOffset = 0
-			}
-		}
-		return
-	}
-
-	if vv.Backend.Size() == 0 {
-		vv.TopOffset = 0
-		return
-	}
+	hexMode := vv.HexMode
 
 	// Everything the layout needs from the viewer is read here, on the UI
 	// goroutine that starts the task, and not inside it. The viewer's fields
@@ -1070,13 +1144,13 @@ func (vv *ViewerView) jumpToEnd() {
 	// Backend, all while this layout may still be running. The task used to
 	// read them itself, and -race caught it reading ScrollBar after the
 	// viewer had been closed under it.
-	backend := vv.Backend
 	width := vv.X2 - vv.X1 + 1
 	if vv.ScrollBar != nil {
 		width--
 	}
 	wrapMode := vv.WrapMode
 	ansiMode := vv.AnsiMode
+	decodeMode := vv.DecodeMode
 	rowRead := vv.rowReadSize(width)
 	tabSize := 8
 	if config.App.EditorTabSize > 0 {
@@ -1086,12 +1160,57 @@ func (vv *ViewerView) jumpToEnd() {
 	vv.Busy = true
 	vtui.RunAsync(func(ctx *vtui.TaskContext) {
 		defer ctx.RunOnUI(func() { vv.Busy = false })
+		// RefreshSize may stat a local file or take a fresh terminal-log
+		// snapshot. Neither belongs on the input thread: End should remain
+		// responsive while the backend measures the current tail.
+		backend.Refresh(ctx.Context)
+		size := backend.Size()
+		ctx.RunOnUI(func() { vv.lastKnownSize = size })
 		// A closed backend -- the viewer closed, or a codepage switch
 		// replaced it -- cancels its context, and its fetches then never
 		// land: ReadAt keeps answering ErrLoading and both loops below would
 		// wait for it forever. Stop instead, as holdUntilCached does.
 		stopped := func() bool {
 			return ctx.Err() != nil || backend.ctx.Err() != nil
+		}
+		if hexMode {
+			start := int64(0)
+			if size > 0 {
+				start = (size-1)&^0xF - (contentHeight-1)*16
+				if start < 0 {
+					start = 0
+				}
+				// Hex rendering reads its rows from the backend cache. Keep
+				// Busy set until the first row is ready, or the frame after a
+				// tail-follow can expose a transient Loading placeholder.
+				for !stopped() {
+					if _, err := backend.ReadAt(start, 16); err != piecetable.ErrLoading {
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			if stopped() {
+				return
+			}
+			ctx.RunOnUI(func() { vv.TopOffset = start })
+			return
+		}
+		if size == 0 {
+			ctx.RunOnUI(func() { vv.TopOffset = 0 })
+			return
+		}
+		if !wrapMode && !ansiMode && !decodeMode {
+			start, ok := backend.LastTextRowsStart(ctx.Context, backend.Size(), contentHeight)
+			if !ok || stopped() {
+				return
+			}
+			ctx.RunOnUI(func() {
+				vv.TopOffset = start
+				vv.eofVisible = false
+				vtui.FrameManager.Redraw()
+			})
+			return
 		}
 
 		chunkSize := contentHeight * int64(width) * 4
@@ -1109,7 +1228,7 @@ func (vv *ViewerView) jumpToEnd() {
 		if chunkSize < tailWindow {
 			chunkSize = tailWindow
 		}
-		startOff := backend.Size() - chunkSize
+		startOff := size - chunkSize
 		if startOff < 0 {
 			startOff = 0
 		}
@@ -1143,13 +1262,7 @@ func (vv *ViewerView) jumpToEnd() {
 			scanPos := 0
 			for scanPos < len(data) {
 				offsets = append(offsets, currOff+int64(scanPos))
-				rowData := data[scanPos:]
-				if wrapMode {
-					maxRowData := rowRead
-					if maxRowData < len(rowData) {
-						rowData = rowData[:maxRowData]
-					}
-				}
+				rowData := tailRowData(data[scanPos:], wrapMode, rowRead)
 				row := layoutViewerTextRowANSI(rowData, width, tabSize, wrapMode, ansiMode)
 				scanPos += row.lineLen
 				if !row.foundNewline && !wrapMode {
@@ -1222,6 +1335,8 @@ func (vv *ViewerView) ReloadWithCodepage(cpID int) {
 		oldSize = oldBackend.Size()
 	}
 	vv.Backend = backend
+	vv.lineMoveScan = nil
+	vv.Busy = false
 	vv.Codepage = cpID
 	vv.HexMode = hexMode
 	newSize := vv.Backend.Size()
@@ -1366,6 +1481,30 @@ func (vv *ViewerView) ProcessMouse(e *vtinput.InputEvent) bool {
 		return false
 	}
 	if e.WheelDirection == 0 {
+		if vv.selectionDragging {
+			if e.MouseEventFlags&vtinput.MouseMoved != 0 {
+				if e.ButtonState&vtinput.FromLeft1stButtonPressed == 0 {
+					vv.selectionDragging = false
+					return true
+				}
+				vv.updateMouseSelection(int(e.MouseX), int(e.MouseY))
+				vtui.FrameManager.Redraw()
+				return true
+			}
+			if e.ButtonState&vtinput.FromLeft1stButtonPressed == 0 || !e.KeyDown {
+				vv.selectionDragging = false
+				return true
+			}
+		}
+		if e.KeyDown && e.ButtonState == vtinput.FromLeft1stButtonPressed && !vv.HexMode && !vv.DecodeMode &&
+			int(e.MouseX) >= vv.X1 && int(e.MouseX) < vv.X2 && int(e.MouseY) > vv.Y1 && int(e.MouseY) <= vv.Y2 {
+			vv.selectionDragging = true
+			vv.selectionActive = true
+			vv.selectionAnchor = vv.mouseTextOffset(int(e.MouseX), int(e.MouseY))
+			vv.selectionCurrent = vv.selectionAnchor
+			vtui.FrameManager.Redraw()
+			return true
+		}
 		if changed := vv.updateURLHover(int(e.MouseX), int(e.MouseY)); changed {
 			vtui.FrameManager.Redraw()
 		}
@@ -1387,6 +1526,10 @@ func (vv *ViewerView) ProcessMouse(e *vtinput.InputEvent) bool {
 			direction = -1
 			speed = config.App.WheelViewerUp
 		}
+		if e.ControlKeyState&vtinput.ShiftPressed != 0 && !vv.HexMode && !vv.DecodeMode && !vv.WrapMode {
+			vv.ScrollHorizontal(direction*config.WheelScrollLines(speed), false)
+			return true
+		}
 		// A spin faster than one notch per spin window queues extra lines
 		// the viewer keeps scrolling on its own (see internal/wheel).
 		vv.wheelCoast.Notch(direction, vv.scrollWheelLines)
@@ -1394,6 +1537,118 @@ func (vv *ViewerView) ProcessMouse(e *vtinput.InputEvent) bool {
 		return true
 	}
 	return false
+}
+
+func (vv *ViewerView) mouseTextOffset(mx, my int) int64 {
+	if len(vv.lineOffsets) == 0 || vv.Backend == nil {
+		return vv.TopOffset
+	}
+	row := my - (vv.Y1 + 1)
+	if row < 0 {
+		row = 0
+	}
+	if row >= len(vv.lineOffsets) {
+		row = len(vv.lineOffsets) - 1
+	}
+	start := vv.lineOffsets[row]
+	width := vv.X2 - vv.X1
+	layoutWidth := width
+	if !vv.WrapMode {
+		layoutWidth += vv.LeftColumn
+	}
+	data, err := vv.Backend.ReadAt(start, vv.rowReadSize(layoutWidth))
+	if err != nil || len(data) == 0 {
+		return start
+	}
+	tabSize := config.App.EditorTabSize
+	if tabSize < 1 {
+		tabSize = 8
+	}
+	rowLayout := layoutViewerTextRow(data, layoutWidth, tabSize, vv.WrapMode)
+	_, offsets := viewerTextCells(string(data[:rowLayout.textLen]), vv.textAttr(), tabSize, layoutWidth)
+	col := mx - vv.X1
+	if !vv.WrapMode {
+		col += vv.LeftColumn
+	}
+	if col < 0 {
+		col = 0
+	}
+	if col >= len(offsets) {
+		if len(offsets) == 0 {
+			return start
+		}
+		col = len(offsets) - 1
+	}
+	return start + int64(offsets[col])
+}
+
+func (vv *ViewerView) updateMouseSelection(mx, my int) {
+	viewportTop, viewportBottom := vv.Y1+1, vv.Y2
+	if my < viewportTop {
+		vv.scrollWheelLines(-1)
+		my = viewportTop
+	} else if my > viewportBottom {
+		vv.scrollWheelLines(1)
+		my = viewportBottom
+	}
+	if mx < vv.X1 {
+		mx = vv.X1
+	} else if mx >= vv.X2 {
+		mx = vv.X2 - 1
+	}
+	vv.selectionCurrent = vv.mouseTextOffset(mx, my)
+}
+
+func (vv *ViewerView) applyTextSelection(cells []vtui.CharInfo, offsets []int, rowStart int64) {
+	if !vv.selectionActive || len(cells) == 0 || len(offsets) == 0 {
+		return
+	}
+	lo, hi := vv.selectionAnchor, vv.selectionCurrent
+	if lo > hi {
+		lo, hi = hi, lo
+	}
+	attr := vtui.Palette[theme.ColViewerSelectedText]
+	for i, off := range offsets {
+		at := rowStart + int64(off)
+		if at >= lo && at <= hi {
+			cells[i].Attributes = attr
+		}
+	}
+}
+
+// SelectedText returns the selected viewer bytes, including the complete
+// grapheme at the drag endpoint and any newlines between wrapped rows.
+func (vv *ViewerView) SelectedText() string {
+	if !vv.selectionActive || vv.Backend == nil {
+		return ""
+	}
+	lo, hi := vv.selectionAnchor, vv.selectionCurrent
+	if lo > hi {
+		lo, hi = hi, lo
+	}
+	if lo < 0 {
+		lo = 0
+	}
+	if hi >= vv.Backend.Size() {
+		hi = vv.Backend.Size() - 1
+	}
+	if hi < lo {
+		return ""
+	}
+	data, err := vv.Backend.ReadAt(lo, int(hi-lo)+4096)
+	if err != nil && len(data) == 0 {
+		return ""
+	}
+	end := int(hi - lo + 1)
+	for _, cluster := range textlayout.VisualClustersInVisualOrder(string(data)) {
+		if int64(cluster.Start) <= hi-lo && int64(cluster.End) > int64(end) {
+			end = cluster.End
+		}
+	}
+	if end > len(data) {
+		end = len(data)
+	}
+	return string(data[:end])
 }
 
 // scrollWheelLines moves the view by step lines, positive down the file,
